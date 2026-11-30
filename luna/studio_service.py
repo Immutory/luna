@@ -309,6 +309,52 @@ def _srt_ts(h: str, m: str, s: str, ms: str) -> float:
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000.0
 
 
+def _normalize_cues(cues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Sort cues, drop empty/tiny rolling-caption overlaps, and enforce non-overlapping intervals."""
+    if not cues:
+        return []
+    prepared: List[Dict[str, Any]] = []
+    for item in cues:
+        if not isinstance(item, dict):
+            continue
+        text = " ".join(str(item.get("text") or "").split())
+        if not text:
+            continue
+        qs = max(0.0, _safe_float(item.get("start"), 0.0))
+        qe = max(0.0, _safe_float(item.get("end"), qs))
+        if qe <= qs + 0.04:
+            continue
+        entry: Dict[str, Any] = {
+            "start": round(qs, 3),
+            "end": round(qe, 3),
+            "text": text,
+        }
+        if item.get("splitTime") is not None:
+            st_val = _safe_float(item.get("splitTime"), -1.0)
+            if qs + 0.02 < st_val < qe - 0.02:
+                entry["splitTime"] = round(st_val, 3)
+        prepared.append(entry)
+
+    prepared.sort(key=lambda c: (c["start"], c["end"]))
+
+    normalized: List[Dict[str, Any]] = []
+    for cue in prepared:
+        if normalized:
+            prev = normalized[-1]
+            # Collapse identical consecutive captions even if timestamps overlap
+            if cue["text"] == prev["text"] and cue["start"] <= prev["end"] + 0.08:
+                prev["end"] = max(prev["end"], cue["end"])
+                continue
+            if cue["start"] < prev["end"]:
+                prev["end"] = cue["start"]
+                if "splitTime" in prev and prev["splitTime"] >= prev["end"] - 0.02:
+                    prev.pop("splitTime", None)
+                if prev["end"] - prev["start"] < 0.06:
+                    normalized.pop()
+        normalized.append(cue)
+    return normalized
+
+
 def _parse_srt_file(srt_path: str) -> List[Dict[str, Any]]:
     if not os.path.isfile(srt_path):
         return []
@@ -339,7 +385,7 @@ def _parse_srt_file(srt_path: str) -> List[Dict[str, Any]]:
         text = " ".join(lines[time_line_idx + 1 :]).strip()
         if text and end > start:
             cues.append({"start": round(start, 3), "end": round(end, 3), "text": text})
-    return cues
+    return _normalize_cues(cues)
 
 
 def _read_studio_state(folder: str) -> Dict[str, Any]:
@@ -504,8 +550,8 @@ def _build_word_synced_cues(
     *,
     max_words: int = 7,
     max_chars: int = 42,
-    max_dur: float = 2.6,
-    pause_split: float = 0.40,
+    max_dur: float = 2.4,
+    pause_split: float = 0.28,
 ) -> List[Dict[str, Any]]:
     """Group word timestamps into tightly synced Studio cues with exact 2-line splitTime."""
     if not words or clip_end <= clip_start:
@@ -595,7 +641,7 @@ def _slice_cues_for_clip(
         return []
     sliced: List[Dict[str, Any]] = []
     span = clip_end - clip_start
-    for q in full_cues:
+    for q in _normalize_cues(full_cues):
         qs = float(q.get("start", 0.0))
         qe = float(q.get("end", 0.0))
         if qe <= clip_start or qs >= clip_end:
@@ -604,8 +650,13 @@ def _slice_cues_for_clip(
         rel_e = min(span, qe - clip_start)
         if rel_e - rel_s < 0.08:
             continue
-        sliced.append({"start": round(rel_s, 3), "end": round(rel_e, 3), "text": str(q.get("text") or "").strip()})
-    return sliced
+        entry: Dict[str, Any] = {"start": round(rel_s, 3), "end": round(rel_e, 3), "text": str(q.get("text") or "").strip()}
+        if q.get("splitTime") is not None:
+            rel_sp = float(q["splitTime"]) - clip_start
+            if rel_s + 0.02 < rel_sp < rel_e - 0.02:
+                entry["splitTime"] = round(rel_sp, 3)
+        sliced.append(entry)
+    return _normalize_cues(sliced)
 
 
 def _sanitize_color(raw: Any) -> Dict[str, Any]:
@@ -1119,7 +1170,7 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
             if not default_cues and source_cues and src_en > src_st:
                 default_cues = _slice_cues_for_clip(source_cues, src_st, src_en)
             saved_clip_cues = sc.get("cues") if isinstance(sc.get("cues"), list) else None
-            cues = saved_clip_cues if (saved_clip_cues and len(saved_clip_cues) > 0) else default_cues
+            cues = _normalize_cues(saved_clip_cues) if (saved_clip_cues and len(saved_clip_cues) > 0) else _normalize_cues(default_cues)
 
         start = max(0.0, float(sc.get("start", 0.0)))
         end = min(dur, max(start + 0.5, float(sc.get("end", dur))))
@@ -1236,21 +1287,7 @@ def save_studio_state(project_id: str, payload: Dict[str, Any]) -> Optional[Dict
                 "volume": max(0, min(100, _safe_int(m.get("volume"), 35))),
                 "peaks": clean_peaks,
             }
-        clean_cues = []
-        for q in c.get("cues") or []:
-            if isinstance(q, dict) and isinstance(q.get("text"), str):
-                qs = round(max(0.0, _safe_float(q.get("start"), 0.0)), 3)
-                qe = round(max(qs, _safe_float(q.get("end"), qs)), 3)
-                cue_item: Dict[str, Any] = {
-                    "start": qs,
-                    "end": qe,
-                    "text": q["text"],
-                }
-                if q.get("splitTime") is not None:
-                    st_val = _safe_float(q.get("splitTime"), -1.0)
-                    if qs < st_val < qe:
-                        cue_item["splitTime"] = round(st_val, 3)
-                clean_cues.append(cue_item)
+        clean_cues = _normalize_cues(c.get("cues") or [])
         dur = round(max(0.0, _safe_float(c.get("dur"), 0.0)), 3)
         start = round(max(0.0, _safe_float(c.get("start"), 0.0)), 3)
         end = round(max(start, _safe_float(c.get("end"), dur)), 3)
@@ -1519,9 +1556,7 @@ def _build_selene_ass(
     )
 
     events: List[str] = []
-    valid_cues = [
-        q for q in cues if isinstance(q, dict) and str(q.get("text") or "").strip()
-    ]
+    valid_cues = _normalize_cues(cues)
     # Skip a tiny stray boundary stub right at t=0 without pulling the next cue earlier
     if (
         len(valid_cues) > 1
@@ -1530,13 +1565,15 @@ def _build_selene_ass(
     ):
         valid_cues = valid_cues[1:]
 
+    last_event_end = 0.0
     for q in valid_cues:
         q_start = max(trim_start, float(q.get("start", 0.0)))
         q_end = min(trim_end, float(q.get("end", 0.0)))
-        if q_end <= q_start + 0.02:
-            continue
-        rel_start = q_start - trim_start
+        rel_start = max(last_event_end, q_start - trim_start)
         rel_end = q_end - trim_start
+        if rel_end <= rel_start + 0.02:
+            continue
+        last_event_end = rel_end
         lines = _split_two_balanced_lines(str(q.get("text") or ""))
         if not lines:
             continue
@@ -3501,6 +3538,7 @@ def export_studio_clip(
             fd, ass_tmp = tempfile.mkstemp(prefix="luna_studio_", suffix=".ass")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(ass_content)
+            vf_parts.append("setpts=PTS-STARTPTS")
             vf_parts.append(f"ass='{_escape_ffmpeg_filter_path(ass_tmp)}'")
         if (width % 2 != 0) or (height % 2 != 0):
             vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
@@ -3553,6 +3591,8 @@ def export_studio_clip(
                 "aac",
                 "-b:a",
                 "192k",
+                "-avoid_negative_ts",
+                "make_zero",
                 "-movflags",
                 "+faststart",
                 tmp_out,

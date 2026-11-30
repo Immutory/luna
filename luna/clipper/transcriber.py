@@ -69,29 +69,72 @@ def _clean_caption_text(text: str) -> str:
     return " ".join(text.replace("\r", " ").replace("\n", " ").split())
 
 
+def _trim_word_overlap(previous_text: str, current_text: str) -> str:
+    """Trim repeated prefix or 2-line rolling suffix-prefix overlap from current_text."""
+    if len(previous_text) >= ROLLING_CAPTION_MIN_OVERLAP and current_text.startswith(previous_text):
+        return current_text[len(previous_text) :].strip()
+
+    prev_words = previous_text.split()
+    curr_words = current_text.split()
+    max_k = min(len(prev_words), len(curr_words))
+    for k in range(max_k, 1, -1):
+        if prev_words[-k:] == curr_words[:k]:
+            overlap_chars = sum(len(w) for w in curr_words[:k]) + (k - 1)
+            if overlap_chars >= ROLLING_CAPTION_MIN_OVERLAP:
+                return " ".join(curr_words[k:]).strip()
+    return current_text
+
+
+def _clamp_segment_overlaps(segments: List[Dict]) -> List[Dict]:
+    """Ensure caption segments are sorted, strictly non-overlapping, and drop tiny scroll stubs."""
+    ordered = sorted(
+        (
+            {
+                "start": max(0.0, round(float(s["start"]), 3)),
+                "end": max(0.0, round(float(s["end"]), 3)),
+                "text": str(s.get("text", "")).strip(),
+            }
+            for s in segments
+            if str(s.get("text", "")).strip() and float(s.get("end", 0.0)) > float(s.get("start", 0.0))
+        ),
+        key=lambda item: (item["start"], item["end"]),
+    )
+    cleaned: List[Dict] = []
+    for seg in ordered:
+        if cleaned and seg["start"] < cleaned[-1]["end"]:
+            cleaned[-1]["end"] = seg["start"]
+            if cleaned[-1]["end"] - cleaned[-1]["start"] < 0.06:
+                cleaned.pop()
+        if seg["end"] - seg["start"] >= 0.05:
+            cleaned.append(seg)
+    return cleaned
+
+
 def _dedupe_rolling_captions(segments: List[Dict]) -> List[Dict]:
-    """YouTube rolling captions repeat the previous line; keep only the new tail."""
+    """YouTube rolling captions repeat the previous line; keep only the new tail with no overlap."""
     deduped: List[Dict] = []
     for segment in segments:
         text = str(segment.get("text", "")).strip()
         if not text:
             continue
+        seg_start = max(0.0, float(segment.get("start", 0.0)))
+        seg_end = max(seg_start, float(segment.get("end", seg_start)))
         if deduped:
             previous = deduped[-1]
             previous_text = previous["text"]
             if text == previous_text:
-                # the line did not change, only its timing did
-                previous["end"] = max(previous["end"], segment["end"])
+                # Ignore 10-50ms scroll transition duplicates; otherwise extend continuous window
+                if seg_end - seg_start <= 0.08 and seg_start >= previous["end"] - 0.02:
+                    continue
+                previous["end"] = max(previous["end"], seg_end)
                 continue
-            if len(previous_text) >= ROLLING_CAPTION_MIN_OVERLAP and text.startswith(previous_text):
-                text = text[len(previous_text):].strip()
-            elif len(text) >= ROLLING_CAPTION_MIN_OVERLAP and previous_text.startswith(text):
-                # this cue only repeats what is already on screen
-                previous["end"] = max(previous["end"], segment["end"])
+            if len(text) >= ROLLING_CAPTION_MIN_OVERLAP and previous_text.startswith(text):
+                # Current cue only repeats part of what is already on screen
                 continue
-        if text:
-            deduped.append({"start": segment["start"], "end": segment["end"], "text": text})
-    return deduped
+            text = _trim_word_overlap(previous_text, text)
+        if text and seg_end > seg_start:
+            deduped.append({"start": seg_start, "end": seg_end, "text": text})
+    return _clamp_segment_overlaps(deduped)
 
 
 def _words_cache_path(srt_path: Path) -> Path:
@@ -291,9 +334,52 @@ def _resolve_device() -> str:
     return "cpu"
 
 
+_VTT_WORD_TS_RE = re.compile(r"<((?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})>")
+
+
+def _extract_vtt_cue_words(text_raw: str, cue_start: float, cue_end: float) -> List[Dict]:
+    """Extract per-word timestamps from YouTube VTT inline `<HH:MM:SS.mmm><c>` markup."""
+    if not _VTT_WORD_TS_RE.search(text_raw):
+        return []
+
+    def _to_sec(ts_str: str) -> float:
+        parts = ts_str.replace(",", ".").split(":")
+        if len(parts) == 3:
+            return float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
+        return float(parts[0]) * 60.0 + float(parts[1])
+
+    # Only inspect lines that actually carry inline karaoke timestamps (skip static scrolled top lines)
+    timed_lines = [ln for ln in text_raw.splitlines() if _VTT_WORD_TS_RE.search(ln)]
+    tokens: List[Tuple[float, str]] = []
+    for line in timed_lines:
+        stripped_tags = re.sub(r"</?c(?:\.[^>]*)?>", "", line)
+        parts = _VTT_WORD_TS_RE.split(stripped_tags)
+        cur_ts = cue_start
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                cur_ts = _to_sec(part)
+                continue
+            chunk = _clean_caption_text(part)
+            if not chunk:
+                continue
+            for word in chunk.split():
+                tokens.append((cur_ts, word))
+
+    if not tokens:
+        return []
+
+    words: List[Dict] = []
+    for idx, (ws, word) in enumerate(tokens):
+        nxt_ts = tokens[idx + 1][0] if idx + 1 < len(tokens) else min(cue_end, ws + 0.55)
+        we = max(ws + 0.06, min(cue_end, nxt_ts, ws + 0.85))
+        words.append({"start": round(ws, 3), "end": round(we, 3), "text": word})
+    return words
+
+
 def _parse_vtt_content(content: str) -> Dict:
-    """Parse WebVTT subtitle text into standard duration + segments format."""
+    """Parse WebVTT subtitle text into clean non-overlapping segments (plus inline words when present)."""
     segments = []
+    vtt_words: List[Dict] = []
     pattern = re.compile(
         r"((?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})[^\n]*\n([\s\S]*?)(?=\n\s*(?:(?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3}|$))"
     )
@@ -307,16 +393,31 @@ def _parse_vtt_content(content: str) -> Dict:
 
     for match in pattern.finditer(content):
         s_str, e_str, text_raw = match.groups()
+        cs = to_sec(s_str)
+        ce = to_sec(e_str)
         clean_text = _clean_caption_text(text_raw)
-        if clean_text:
-            segments.append({
-                "start": to_sec(s_str),
-                "end": to_sec(e_str),
-                "text": clean_text
-            })
+        if clean_text and ce > cs:
+            segments.append({"start": cs, "end": ce, "text": clean_text})
+            for w in _extract_vtt_cue_words(text_raw, cs, ce):
+                if vtt_words and w["start"] < vtt_words[-1]["start"] - 0.02:
+                    continue
+                if vtt_words and w["start"] < vtt_words[-1]["start"] + 0.04:
+                    if w["text"].lower() == vtt_words[-1]["text"].lower():
+                        continue
+                    w["start"] = round(vtt_words[-1]["start"] + 0.04, 3)
+                    w["end"] = max(w["end"], round(w["start"] + 0.04, 3))
+                if vtt_words and w["start"] < vtt_words[-1]["end"]:
+                    vtt_words[-1]["end"] = round(w["start"], 3)
+                vtt_words.append(w)
+
     segments = _dedupe_rolling_captions(segments)
+    if vtt_words and segments:
+        segments = _clamp_segment_overlaps(_tighten_segments_with_words(segments, vtt_words))
     duration = segments[-1]["end"] if segments else 0.0
-    return {"duration": duration, "segments": segments}
+    result: Dict = {"duration": duration, "segments": segments}
+    if vtt_words:
+        result["words"] = vtt_words
+    return result
 
 
 def _try_fetch_native_youtube_subtitles(
@@ -361,6 +462,8 @@ def _try_fetch_native_youtube_subtitles(
     # 2. Query YouTubeTranscriptApi directly
     from .downloader import _extract_youtube_video_id
     vid = _extract_youtube_video_id(video_url or media_path)
+    api_result: Optional[Dict] = None
+    api_track_generated = False
     if vid:
         try:
             from youtube_transcript_api import YouTubeTranscriptApi
@@ -390,22 +493,26 @@ def _try_fetch_native_youtube_subtitles(
                     all_tracks[0] if all_tracks else None
                 )
             if target_t:
+                api_track_generated = bool(getattr(target_t, "is_generated", True))
                 data = target_t.fetch()
-                segments = []
+                raw_segments = []
                 for entry in data:
                     start = float(entry["start"] if isinstance(entry, dict) else getattr(entry, "start", 0.0))
                     dur = float((entry.get("duration", 2.0) if isinstance(entry, dict) else getattr(entry, "duration", 2.0)) or 2.0)
-                    text = str(entry.get("text", "") if isinstance(entry, dict) else getattr(entry, "text", "")).strip().replace("\r", "").replace("\n", " ")
+                    text = _clean_caption_text(str(entry.get("text", "") if isinstance(entry, dict) else getattr(entry, "text", "")))
                     if text:
-                        segments.append({"start": start, "end": round(start + dur, 3), "text": text})
+                        raw_segments.append({"start": start, "end": round(start + dur, 3), "text": text})
+                segments = _dedupe_rolling_captions(raw_segments)
                 if segments:
                     duration = segments[-1]["end"]
-                    print(f"[transcribe/youtube-api] Instant native captions fetched ({len(segments)} segments, {duration:.0f}s) in < 0.5s!", flush=True)
-                    return {"duration": duration, "segments": segments}
+                    api_result = {"duration": duration, "segments": segments}
+                    if not api_track_generated:
+                        print(f"[transcribe/youtube-api] Instant native captions fetched ({len(segments)} segments, {duration:.0f}s) in < 0.5s!", flush=True)
+                        return api_result
         except Exception as e:
             print(f"[transcribe/youtube-api] YouTube native transcript note: {e}", flush=True)
 
-        # 3. Fallback: yt-dlp native subtitle extraction (bypasses YouTubeTranscriptApi IP blocks / 429)
+        # 3. Extract VTT via yt-dlp when TranscriptApi failed or when track is auto-generated (VTT preserves inline word timings)
         try:
             from .downloader import _import_ytdlp
             yt_dlp = _import_ytdlp()
@@ -430,6 +537,8 @@ def _try_fetch_native_youtube_subtitles(
                 "subtitleslangs": sub_langs,
                 "subtitlesformat": "vtt",
                 "outtmpl": sub_template,
+                "socket_timeout": 8,
+                "retries": 1,
                 "quiet": True,
                 "no_warnings": True,
                 "ignoreerrors": True,
@@ -437,7 +546,7 @@ def _try_fetch_native_youtube_subtitles(
             if os.path.exists(cookie_file) and os.path.getsize(cookie_file) > 0:
                 ydl_sub_opts["cookiefile"] = cookie_file
 
-            print(f"[transcribe/yt-dlp-subs] Fetching YouTube subtitles for {vid} via yt-dlp...", flush=True)
+            print(f"[transcribe/yt-dlp-subs] Fetching YouTube VTT subtitles for {vid} via yt-dlp...", flush=True)
             with yt_dlp.YoutubeDL(ydl_sub_opts) as ydl:
                 ydl.download([target_url])
 
@@ -450,12 +559,25 @@ def _try_fetch_native_youtube_subtitles(
                     with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
                         parsed = _parse_vtt_content(f.read())
                     if parsed and parsed.get("segments"):
-                        print(f"[transcribe/subtitles] Extracted yt-dlp VTT subtitle: {sub_file.name} ({len(parsed['segments'])} segments)", flush=True)
-                        return parsed
+                        if not api_result or parsed.get("words"):
+                            print(
+                                f"[transcribe/subtitles] Extracted yt-dlp VTT subtitle: {sub_file.name} "
+                                f"({len(parsed['segments'])} segments, {len(parsed.get('words') or [])} words)",
+                                flush=True,
+                            )
+                            return parsed
                 except Exception as e:
                     print(f"[transcribe/subtitles] VTT parse notice: {e}", flush=True)
         except Exception as e:
             print(f"[transcribe/yt-dlp-subs] yt-dlp subtitle extraction notice: {e}", flush=True)
+
+    if api_result:
+        print(
+            f"[transcribe/youtube-api] Using deduplicated YouTube captions "
+            f"({len(api_result['segments'])} segments, {api_result['duration']:.0f}s)",
+            flush=True,
+        )
+        return api_result
 
     return None
 

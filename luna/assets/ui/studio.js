@@ -731,6 +731,8 @@ function selectWorkspaceClip(idx) {
   fvFrameCache.clear();
   clearTimeout(fvThumbDecodeScheduled);
   fvThumbDecodeScheduled = null;
+  lastRawVideoTime = -1;
+  lastRawVideoStamp = 0;
   videoSeekBusy = false;
   pendingVideoSeekTime = null;
   pendingPlayAfterSeek = false;
@@ -1206,14 +1208,64 @@ function splitIntoTwoBalancedLines(text) {
   return [words.slice(0, bestIdx).join(' '), words.slice(bestIdx).join(' ')];
 }
 
+function normalizeClipCues(rawCues) {
+  if (!Array.isArray(rawCues) || !rawCues.length) return [];
+  const prepared = [];
+  for (const item of rawCues) {
+    if (!item || typeof item !== 'object') continue;
+    const text = String(item.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const qs = Math.max(0, Number(item.start) || 0);
+    const qe = Math.max(0, Number(item.end) || qs);
+    if (qe <= qs + 0.04) continue;
+    const entry = {
+      start: Number(qs.toFixed(3)),
+      end: Number(qe.toFixed(3)),
+      text,
+    };
+    const rawSplit = Number(item.splitTime);
+    if (Number.isFinite(rawSplit) && rawSplit > qs + 0.02 && rawSplit < qe - 0.02) {
+      entry.splitTime = Number(rawSplit.toFixed(3));
+    }
+    prepared.push(entry);
+  }
+  prepared.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+  const normalized = [];
+  for (const cue of prepared) {
+    if (normalized.length) {
+      const prev = normalized[normalized.length - 1];
+      if (cue.text === prev.text && cue.start <= prev.end + 0.08) {
+        prev.end = Math.max(prev.end, cue.end);
+        continue;
+      }
+      if (cue.start < prev.end) {
+        prev.end = cue.start;
+        if (prev.splitTime !== undefined && prev.splitTime >= prev.end - 0.02) {
+          delete prev.splitTime;
+        }
+        if (prev.end - prev.start < 0.06) {
+          normalized.pop();
+        }
+      }
+    }
+    normalized.push(cue);
+  }
+  return normalized;
+}
+
 function currentDisplayCue(atTime = state.currentTime, allowFallback = !state.playing) {
   const clip = activeClip();
   const cues = clip?.cues || [];
   if (!cues.length) return null;
   const firstValidIdx = (cues.length > 1 && cues[0].start < 0.05 && (cues[0].end - cues[0].start) < 0.2) ? 1 : 0;
-  const idx = cues.findIndex((q, i) => i >= firstValidIdx && atTime >= q.start && atTime < q.end);
-  if (idx !== -1) {
-    return { ...cues[idx], baseIdx: idx };
+  let matchIdx = -1;
+  for (let i = firstValidIdx; i < cues.length; i++) {
+    if (atTime >= cues[i].start && atTime < cues[i].end) {
+      matchIdx = i;
+    }
+  }
+  if (matchIdx !== -1) {
+    return { ...cues[matchIdx], baseIdx: matchIdx };
   }
   if (!allowFallback) return null;
   if (atTime < cues[firstValidIdx].start) {
@@ -1909,8 +1961,12 @@ let pendingVideoSeekTime = null;
 let pendingPlayAfterSeek = false;
 let isUserScrubbing = false;
 let lastPlaybackRateAppliedAt = 0;
+let lastRawVideoTime = -1;
+let lastRawVideoStamp = 0;
 
 function requestVideoSeek(targetSrcTime, autoPlayWhenDone = false) {
+  lastRawVideoTime = -1;
+  lastRawVideoStamp = 0;
   const dur = Number(videoEl.duration);
   const clamped = Number.isFinite(dur) && dur > 0
     ? Math.max(0, Math.min(dur - 0.01, Number(targetSrcTime) || 0))
@@ -2160,6 +2216,8 @@ function stopPlaybackAtEnd() {
   if (!clip) return;
   state.playing = false;
   pendingPlayAfterSeek = false;
+  lastRawVideoTime = -1;
+  lastRawVideoStamp = 0;
   videoEl.pause();
   customAudioEl.pause();
   pauseAllFvAudioPlayers();
@@ -2211,6 +2269,8 @@ videoEl.addEventListener('waiting', () => {
   }
 });
 videoEl.addEventListener('seeked', () => {
+  lastRawVideoTime = -1;
+  lastRawVideoStamp = 0;
   videoSeekBusy = false;
   if (pendingVideoSeekTime !== null) {
     const nextTarget = pendingVideoSeekTime;
@@ -6053,7 +6113,7 @@ function buildClipExportBody(clip) {
     subPos: state.subPos,
     posX: state.posX,
     posY: state.posY,
-    cues: clip.cues || [],
+    cues: isFullVideoMode() ? [] : normalizeClipCues(clip.cues || []),
     music: clip.music || null,
     audioClips: isFullVideoMode() ? (clip.audioClips || []) : undefined,
     cropRatio: clip.cropRatio,
@@ -6573,9 +6633,6 @@ document.getElementById('playheadDot').addEventListener('pointerdown', (ev) => {
   startScrub(ev);
 });
 
-let lastRawVideoTime = -1;
-let lastRawVideoStamp = 0;
-
 function getSmoothVideoTime(segEnd) {
   const raw = videoEl.currentTime;
   const now = performance.now();
@@ -6641,8 +6698,9 @@ function tick() {
         }
       }
     } else if (!videoEl.seeking && !videoSeekBusy) {
-      state.currentTime = videoEl.currentTime;
-      if (videoEl.ended || state.currentTime >= clip.end - 0.04) {
+      const clipEnd = Number(clip.end || clip.dur) || 99999;
+      state.currentTime = getSmoothVideoTime(clipEnd);
+      if (videoEl.ended || videoEl.currentTime >= clipEnd - 0.04) {
         stopPlaybackAtEnd();
       } else {
         if (videoEl.readyState < 3) {
@@ -6958,7 +7016,11 @@ async function init() {
     state.mode = data.mode === 'full_video' ? 'full_video' : 'ai_clip';
     document.getElementById('projectTitle').textContent = data.workspace_name || (isFullVideoMode() ? 'Full Video Studio' : 'AI Clipper Studio');
     document.title = `${data.workspace_name || 'Studio'} | Luna`;
-    WORKSPACE_CLIPS = (data.clips || []).map(ensureFullVideoDefaults);
+    WORKSPACE_CLIPS = (data.clips || []).map((c) => {
+      const prepped = ensureFullVideoDefaults(c);
+      if (Array.isArray(prepped.cues)) prepped.cues = normalizeClipCues(prepped.cues);
+      return prepped;
+    });
 
     applyStudioModeLayout();
 

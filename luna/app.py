@@ -2009,6 +2009,7 @@ def _save_project_to_vault(
     channel: Optional[str] = None,
     transcribe_provider: Optional[str] = None,
     aspect_ratio: Optional[str] = None,
+    transcript: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Save all generated media files for a workspace into its dedicated folder,
@@ -2095,23 +2096,44 @@ def _save_project_to_vault(
             return None
 
         # Preserve full-video transcript .srt (and word-level sidecar when available) so Studio always has synced subtitles
-        if action == "type_yt_ai_clip" and source_url:
+        if action in ("type_yt_ai_clip", "type_ig_ai_clip", "ai_clip"):
             try:
-                vid_match = studio_service._extract_youtube_id(source_url)
+                vault_srt = os.path.join(target_vault_dir, "transcript.srt")
+                vault_words = os.path.join(target_vault_dir, "transcript.words.json")
+                if isinstance(transcript, dict) and transcript.get("segments"):
+                    from .clipper.transcriber import _format_srt_timestamp
+
+                    srt_lines: List[str] = []
+                    for s_idx, seg in enumerate(transcript["segments"], start=1):
+                        st_s = _format_srt_timestamp(float(seg.get("start", 0.0)))
+                        en_s = _format_srt_timestamp(float(seg.get("end", 0.0)))
+                        txt = str(seg.get("text") or "").strip().replace("\r", "").replace("\n", " ")
+                        if txt:
+                            srt_lines.extend([str(s_idx), f"{st_s} --> {en_s}", txt, ""])
+                    if srt_lines:
+                        with open(vault_srt, "w", encoding="utf-8") as sf:
+                            sf.write("\n".join(srt_lines))
+                    t_words = transcript.get("words")
+                    if isinstance(t_words, list) and t_words:
+                        with open(vault_words, "w", encoding="utf-8") as wf:
+                            json.dump({"words": t_words}, wf, ensure_ascii=False)
+
+                vid_match = studio_service._extract_youtube_id(source_url) if source_url else None
                 if vid_match and os.path.isdir(OUTPUT_DIR):
-                    srt_matches = [
-                        os.path.join(OUTPUT_DIR, fn)
-                        for fn in os.listdir(OUTPUT_DIR)
-                        if vid_match in fn and fn.lower().endswith(".srt") and os.path.isfile(os.path.join(OUTPUT_DIR, fn))
-                    ]
-                    if srt_matches:
-                        srt_matches.sort(key=os.path.getmtime, reverse=True)
-                        chosen_srt = srt_matches[0]
-                        shutil.copy2(chosen_srt, os.path.join(target_vault_dir, "transcript.srt"))
-                        paired_words = os.path.splitext(chosen_srt)[0] + ".words.json"
-                        if os.path.isfile(paired_words):
-                            shutil.copy2(paired_words, os.path.join(target_vault_dir, "transcript.words.json"))
-                    if not os.path.isfile(os.path.join(target_vault_dir, "transcript.words.json")):
+                    if not os.path.isfile(vault_srt):
+                        srt_matches = [
+                            os.path.join(OUTPUT_DIR, fn)
+                            for fn in os.listdir(OUTPUT_DIR)
+                            if vid_match in fn and fn.lower().endswith(".srt") and os.path.isfile(os.path.join(OUTPUT_DIR, fn))
+                        ]
+                        if srt_matches:
+                            srt_matches.sort(key=os.path.getmtime, reverse=True)
+                            chosen_srt = srt_matches[0]
+                            shutil.copy2(chosen_srt, vault_srt)
+                            paired_words = os.path.splitext(chosen_srt)[0] + ".words.json"
+                            if not os.path.isfile(vault_words) and os.path.isfile(paired_words):
+                                shutil.copy2(paired_words, vault_words)
+                    if not os.path.isfile(vault_words):
                         word_matches = [
                             os.path.join(OUTPUT_DIR, fn)
                             for fn in os.listdir(OUTPUT_DIR)
@@ -2119,7 +2141,7 @@ def _save_project_to_vault(
                         ]
                         if word_matches:
                             word_matches.sort(key=os.path.getmtime, reverse=True)
-                            shutil.copy2(word_matches[0], os.path.join(target_vault_dir, "transcript.words.json"))
+                            shutil.copy2(word_matches[0], vault_words)
             except Exception:
                 pass
 
@@ -2386,6 +2408,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     channel=result.get("channel") if isinstance(result, dict) else None,
                     transcribe_provider=result.get("transcribe_provider") if isinstance(result, dict) else None,
                     aspect_ratio=req.aspect_ratio,
+                    transcript=result.get("transcript") if isinstance(result, dict) else None,
                 )
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
