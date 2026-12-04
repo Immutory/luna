@@ -130,9 +130,15 @@ def local_whisper_vad_parameters() -> dict:
     if not raw:
         return dict(DEFAULT_WHISPER_VAD_PARAMETERS)
     import json
-    return json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else dict(DEFAULT_WHISPER_VAD_PARAMETERS)
+    except (ValueError, TypeError):
+        return dict(DEFAULT_WHISPER_VAD_PARAMETERS)
 
 TRANSCRIBE_PROVIDER_LABELS = {
+    "auto": "Auto (YouTube Captions First)",
+    "youtube": "YouTube Captions Only (Free)",
     "groq": "Groq Cloud Whisper",
     "gemini": "Gemini AI",
     "whisper": "Faster-Whisper Local",
@@ -141,9 +147,8 @@ TRANSCRIBE_PROVIDER_LABELS = {
 
 
 def transcribe_provider() -> str:
-    """"groq" uses hosted Whisper, "gemini" the Gemini audio API, "elevenlabs" ElevenLabs Scribe,
-    "whisper" faster-whisper on this machine."""
-    return os.getenv("LOCAL_TRANSCRIBE_PROVIDER", "").strip().lower() or "groq"
+    """Return active transcription provider ('auto', 'youtube', 'groq', 'gemini', 'elevenlabs', or 'whisper')."""
+    return os.getenv("LOCAL_TRANSCRIBE_PROVIDER", "").strip().lower() or "auto"
 
 
 def transcribe_provider_label() -> str:

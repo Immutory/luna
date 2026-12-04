@@ -1,7 +1,7 @@
 :root {
   --color-void: #000000;
-  --color-obsidian: #09090b;
-  --color-obsidian-card: #111113;
+  --color-obsidian: #0a0a0a;
+  --color-obsidian-card: #121212;
   --color-accent: #ffffff;
 
   /* Sliding tab bar tokens */
@@ -153,24 +153,30 @@ body {
   transition: opacity 120ms ease;
 }
 
-/* Chevron morph rotate with bouncier ease */
+/* Chevron morph rotate with bouncier ease (scoped strictly to chevron icons so toolbar icons never flip) */
 .pill-chevron,
 .pill-control [data-lucide="chevron-down"],
-.pill-control svg,
+.pill-control svg.lucide-chevron-down,
+.pill-control svg[id$="Chevron"],
 #platformDropdownBtn [data-lucide="chevron-down"],
-#platformDropdownBtn svg {
+#platformDropdownBtn svg.lucide-chevron-down,
+#platformDropdownBtn svg[id$="Chevron"] {
   display: inline-block;
   transition: transform var(--morph-close-dur) var(--morph-close-ease) !important;
 }
 
 .pill-control.active [data-lucide="chevron-down"],
 .pill-control[aria-expanded="true"] [data-lucide="chevron-down"],
-.pill-control.active svg,
-.pill-control[aria-expanded="true"] svg,
+.pill-control.active svg.lucide-chevron-down,
+.pill-control[aria-expanded="true"] svg.lucide-chevron-down,
+.pill-control.active svg[id$="Chevron"],
+.pill-control[aria-expanded="true"] svg[id$="Chevron"],
 #platformDropdownBtn.active [data-lucide="chevron-down"],
 #platformDropdownBtn[aria-expanded="true"] [data-lucide="chevron-down"],
-#platformDropdownBtn.active svg,
-#platformDropdownBtn[aria-expanded="true"] svg,
+#platformDropdownBtn.active svg.lucide-chevron-down,
+#platformDropdownBtn[aria-expanded="true"] svg.lucide-chevron-down,
+#platformDropdownBtn.active svg[id$="Chevron"],
+#platformDropdownBtn[aria-expanded="true"] svg[id$="Chevron"],
 .rotate-180 {
   transform: rotate(var(--morph-rotate)) !important;
   transition: transform var(--morph-open-dur) var(--morph-ease) !important;
@@ -226,7 +232,6 @@ body {
 .sub-menu-item,
 .aspect-menu-item,
 .count-menu-item,
-.fd-menu-item,
 .quality-menu-item,
 .platform-menu-item {
   height: 26px;
@@ -248,6 +253,35 @@ body {
   position: relative;
   z-index: 2;
   transition: color 0.12s ease;
+}
+
+.fd-menu-item {
+  height: auto;
+  min-height: 42px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent !important;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  color: #d4d4d8 !important;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  margin-bottom: 2px;
+  background: transparent !important;
+  position: relative;
+  z-index: 2;
+  transition: color 0.12s ease, opacity 0.12s ease;
+}
+
+.fd-menu-item.is-disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .popover-menu[data-open="true"] .sub-menu-item,
@@ -598,11 +632,11 @@ body {
   transition: all 180ms ease;
 }
 .pill-btn-charcoal {
-  background-color: #262629 !important;
-  color: #e4e4e7 !important;
+  background-color: #242424 !important;
+  color: #e5e5e5 !important;
 }
 .pill-btn-charcoal:hover {
-  background-color: #323236 !important;
+  background-color: #303030 !important;
   color: #ffffff !important;
 }
 .pill-btn-danger {
@@ -641,9 +675,264 @@ html[data-init-route] #curtains-canvas {
   display: none !important;
 }
 
-html[data-init-route] #mainTabsPill {
+html[data-init-route] #mainTabsPill,
+html[data-init-clipper="1"] #mainTabsPill {
   transition: none !important;
   opacity: 0 !important;
+}
+
+html[data-init-clipper="1"] #tabBtnStudio {
+  color: var(--tabs-text-muted) !important;
+  background: transparent !important;
+}
+
+html[data-init-clipper="1"] #tabBtnClipper {
+  color: #ffffff !important;
+  background: var(--tabs-pill-bg) !important;
+}
+
+html[data-init-clipper="1"] #platformSelectorWrap,
+html[data-init-clipper="1"] #subFeatureWrap,
+html[data-init-clipper="1"] #drawer-quality,
+html[data-init-clipper="1"] #drawer-trimmer {
+  display: none !important;
+}
+
+html[data-init-clipper="1"] #heroInputCapsule {
+  padding-right: 1rem !important;
+}
+
+@media (min-width: 640px) {
+  html[data-init-clipper="1"] #heroInputCapsule {
+    padding-right: 18px !important;
+  }
+}
+
+html[data-init-clipper="1"]:not([data-init-clipper-ready="1"]) #heroSubtitleText,
+html[data-init-clipper="1"]:not([data-init-clipper-ready="1"]) #mainActionBtn {
+  visibility: hidden !important;
+}
+
+html[data-init-clipper="1"] #drawer-ai-clip {
+  display: flex !important;
+}
+
+.tab-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.ai-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: default;
+}
+
+.ai-switch-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  cursor: pointer;
+  transition: background-color 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease;
+}
+
+.ai-switch-btn:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.ai-switch-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: 2px;
+}
+
+.ai-switch-knob {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #d4d4d4;
+  transform: translateX(2px);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease;
+}
+
+.ai-switch-btn.is-on {
+  background: #10b981;
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.ai-switch-btn.is-on .ai-switch-knob {
+  background: #ffffff;
+  transform: translateX(18px);
+}
+
+/* Strip ugly native OS up/down spinner buttons on dark numeric inputs */
+.luna-num-input::-webkit-outer-spin-button,
+.luna-num-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.luna-num-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.luna-num-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: #202020;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.luna-num-box:focus-within {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: #262626;
+}
+
+.luna-num-box input {
+  width: 22px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-family: 'Inter', sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+  outline: none;
+}
+
+.luna-seg-group {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  height: 24px;
+  padding: 2px;
+  border-radius: 9999px;
+  background: #1e1e1e;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.luna-seg-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  height: calc(100% - 4px);
+  border-radius: 9999px;
+  background: #333333;
+  pointer-events: none;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  will-change: transform;
+}
+
+.luna-seg-group.is-custom .luna-seg-thumb {
+  transform: translateX(100%);
+}
+
+.luna-seg-btn {
+  position: relative;
+  z-index: 1;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  font-family: 'Inter', sans-serif;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: #a3a3a3;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: color 180ms ease;
+}
+
+.luna-seg-btn:hover {
+  color: #e5e5e5;
+}
+
+.luna-seg-btn.is-active {
+  color: #ffffff;
+}
+
+.luna-seg-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.8);
+  outline-offset: 1px;
+}
+
+/* Circular info icon button matching minimal monochrome popover triggers */
+.luna-info-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 9999px;
+  background: transparent;
+  border: none;
+  color: #a3a3a3;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.luna-info-btn:hover,
+.luna-info-btn[aria-expanded="true"] {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.luna-info-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.8);
+  outline-offset: 2px;
+}
+
+.luna-info-popover {
+  position: absolute;
+  z-index: 40;
+  width: 228px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #121212;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.85);
+  color: #d4d4d4;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.popover-menu .hidden,
+.platform-menu-item.hidden {
+  display: none !important;
 }
 
 html[data-init-route="vault"] #tabBtnStudio,
@@ -716,6 +1005,9 @@ html[data-init-route="guide"] #section-guide {
 .pill-nav {
   display: inline-flex;
   align-items: center;
+  max-width: calc(100vw - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
   background: rgba(14, 14, 14, 0.76);
   border: 1px solid rgba(255, 255, 255, 0.10);
   backdrop-filter: blur(20px);
@@ -725,6 +1017,10 @@ html[data-init-route="guide"] #section-guide {
   gap: 4px;
   box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.65), 0 0 1px 1px rgba(255, 255, 255, 0.05);
   user-select: none;
+}
+
+.pill-nav::-webkit-scrollbar {
+  display: none;
 }
 
 /* Brand Logo & Title */
@@ -1312,7 +1608,7 @@ html[data-init-route="guide"] #section-guide {
   --rec-btn-sec-hover: #303030;
   --rec-btn-pri-bg: #ffffff;
   --rec-btn-pri-hover: #e4e4e7;
-  --rec-btn-pri-text: #09090b;
+  --rec-btn-pri-text: #0a0a0a;
 }
 
 .t-rec-card,
@@ -1414,7 +1710,7 @@ html[data-init-route="guide"] #section-guide {
   height: 32px;
   padding: 0 14px;
   border-radius: 9999px !important;
-  background-color: #262629 !important;
+  background-color: #242424 !important;
   background-image: none !important;
   border: 1px solid rgba(255, 255, 255, 0.12) !important;
   color: #ffffff !important;
@@ -1436,7 +1732,7 @@ html[data-init-route="guide"] #section-guide {
 }
 
 .t-learn-pill:hover {
-  background-color: #323236 !important;
+  background-color: #303030 !important;
   background-image: none !important;
   border-color: rgba(255, 255, 255, 0.20) !important;
   color: #ffffff !important;
@@ -1445,7 +1741,7 @@ html[data-init-route="guide"] #section-guide {
 
 .t-learn-pill:active {
   transform: scale(0.96);
-  background-color: #1f1f22 !important;
+  background-color: #1e1e1e !important;
   background-image: none !important;
 }
 
@@ -1529,7 +1825,7 @@ html[data-init-route="guide"] #section-guide {
   left: 50%;
   transform: translate(-50%, 0);
   content: attr(data-label);
-  color: #09090b;
+  color: #0a0a0a;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-weight: 600;
   font-size: 11.5px;
@@ -1560,7 +1856,7 @@ html[data-init-route="guide"] #section-guide {
 
 .luna-expand-btn:hover .luna-expand-icon path,
 .luna-expand-btn:focus-visible .luna-expand-icon path {
-  fill: #09090b;
+  fill: #0a0a0a;
 }
 
 .luna-expand-btn:hover::before,
@@ -1578,8 +1874,8 @@ html[data-init-route="guide"] #section-guide {
   height: 32px;
   padding: 0 14px;
   border-radius: 9999px !important;
-  background: #262629 !important;
-  background-color: #262629 !important;
+  background: #242424 !important;
+  background-color: #242424 !important;
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: #ffffff;
   font-family: 'Inter', system-ui, sans-serif;
@@ -1596,8 +1892,8 @@ html[data-init-route="guide"] #section-guide {
 }
 
 .t-card-btn-open:hover {
-  background: #323236 !important;
-  background-color: #323236 !important;
+  background: #303030 !important;
+  background-color: #303030 !important;
   border-color: rgba(255, 255, 255, 0.20);
   color: #ffffff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
@@ -1605,8 +1901,8 @@ html[data-init-route="guide"] #section-guide {
 
 .t-card-btn-open:active {
   transform: scale(0.96);
-  background: #1f1f22 !important;
-  background-color: #1f1f22 !important;
+  background: #1e1e1e !important;
+  background-color: #1e1e1e !important;
 }
 
 /* Chevron hover tokens for Open and Back actions */
@@ -3107,7 +3403,7 @@ button:not(:disabled),
 
 .coss-btn-default {
   background: #fafafa;
-  color: #09090b;
+  color: #0a0a0a;
   border-color: #fafafa;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
@@ -3115,11 +3411,11 @@ button:not(:disabled),
 .coss-btn-default:hover:not(:disabled) {
   background: rgba(250, 250, 250, 0.9);
   border-color: rgba(250, 250, 250, 0.9);
-  color: #09090b;
+  color: #0a0a0a;
 }
 
 .coss-btn-default:focus-visible {
-  box-shadow: 0 0 0 2px #09090b, 0 0 0 4px rgba(255, 255, 255, 0.45);
+  box-shadow: 0 0 0 2px #0a0a0a, 0 0 0 4px rgba(255, 255, 255, 0.45);
 }
 
 /* Integrated Guide Styles */
@@ -3923,7 +4219,7 @@ button:not(:disabled),
 }
 
 .luna-toast-card[data-type="info"] .luna-toast-icon {
-  color: #38bdf8;
+  color: #e5e5e5;
 }
 
 .luna-toast-card[data-type="warning"] .luna-toast-icon {
@@ -4020,7 +4316,7 @@ button:not(:disabled),
 .luna-toast-action-btn.is-primary {
   background: #fafafa;
   border-color: #fafafa;
-  color: #09090b;
+  color: #0a0a0a;
   font-weight: 600;
 }
 
@@ -4070,18 +4366,22 @@ button:not(:disabled),
   }
 }
 
-/* Kill bright border glow and outline on click / focus */
-button:focus,
-button:focus-visible,
-input:focus,
-input:focus-visible,
-select:focus,
-select:focus-visible,
-.pill-control:focus,
-.pill-control:focus-visible,
-.t-input:focus,
-.t-input:focus-visible {
+/* Suppress mouse-click focus outlines while keeping crisp keyboard :focus-visible accessibility */
+button:focus:not(:focus-visible),
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+.pill-control:focus:not(:focus-visible),
+.t-input:focus:not(:focus-visible) {
   outline: none !important;
+}
+
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+.pill-control:focus-visible,
+.ai-toggle-row:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72) !important;
+  outline-offset: 2px;
 }
 
 

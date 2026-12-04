@@ -172,7 +172,7 @@ function __isStudioTabActive() {
     return false;
   }
   if (typeof currentMainTab !== 'undefined') {
-    return currentMainTab === 'studio';
+    return currentMainTab === 'studio' || currentMainTab === 'clipper';
   }
   return true;
 }
@@ -490,7 +490,7 @@ const GUIDE_DOCS_ORDER = [
     id: 'wf-instagram',
     label: 'Instagram Reels',
     title: 'Instagram Reels Workflow',
-    subtitle: 'How Luna validates and downloads Instagram Reels directly to your local Workspace.',
+    subtitle: 'Select Video MP4 or Audio MP3 to inspect each processing node from link to saved output.',
   },
   {
     id: 'wf-tiktok',
@@ -530,6 +530,92 @@ const GUIDE_DOCS_ORDER = [
   },
 ];
 
+function createSocialMp3Workflow(platformName, urlLabel) {
+  return {
+    summary: `Extract ${platformName} audio track or soundtrack directly to 320 kbps MP3. No API key needed.`,
+    phases: ['1. Input', '2. Extract Audio', '3. Output'],
+    studio: [
+      {
+        align: 'bottom',
+        nodes: [
+          { id: 'u-url', kind: 'box', label: urlLabel, step: 0 },
+          { id: 'u-cfg', kind: 'pill', label: 'Audio MP3 Mode', step: 0 },
+        ],
+      },
+      { align: 'bottom', nodes: [] },
+      {
+        align: 'bottom',
+        nodes: [
+          { id: 'u-open', kind: 'pill', label: 'Open Folder', step: 2 },
+          { id: 'u-play', kind: 'pill', label: 'Play Audio', step: 2 },
+          { id: 'u-vault', kind: 'box', label: 'Workspace', step: 2 },
+        ],
+      },
+    ],
+    pipeline: [
+      {
+        align: 'top',
+        nodes: [
+          { id: 'p-dlp', kind: 'box', label: 'yt-dlp Audio', step: 0 },
+          { id: 'p-trk', kind: 'pill', label: 'Fetch Audio Track', step: 0 },
+        ],
+      },
+      {
+        align: 'top',
+        nodes: [
+          { id: 'p-ff', kind: 'box', label: 'FFmpeg Transcode', step: 1 },
+          { id: 'p-br', kind: 'pill', label: '320 kbps MP3', step: 1 },
+        ],
+      },
+      {
+        align: 'top',
+        nodes: [
+          { id: 'p-out', kind: 'box', label: '05-Audio-MP3', step: 2 },
+          { id: 'p-meta', kind: 'pill', label: 'MP3 + meta.json', step: 2 },
+        ],
+      },
+    ],
+    edges: [
+      { from: 'u-url', to: 'u-cfg', route: 'v', style: 'green' },
+      { from: 'u-cfg', to: 'p-dlp', route: 'v', style: 'dashed', badge: { color: '#a855f7', text: 'Submit' } },
+      { from: 'p-dlp', to: 'p-trk', route: 'left-branch', style: 'green' },
+      { from: 'p-dlp', to: 'p-ff', route: 'h', style: 'green' },
+      { from: 'p-ff', to: 'p-br', route: 'left-branch', style: 'green' },
+      { from: 'p-ff', to: 'p-out', route: 'h', style: 'green' },
+      { from: 'p-out', to: 'p-meta', route: 'left-branch', style: 'green' },
+      { from: 'p-out', to: 'u-vault', route: 'v-up', style: 'dashed', badge: { color: '#22c55e', text: 'Ready' } },
+      { from: 'u-vault', to: 'u-play', route: 'right-up', style: 'green' },
+      { from: 'u-vault', to: 'u-open', route: 'right-up', style: 'green' },
+    ],
+    steps: [
+      {
+        tag: 'Studio + yt-dlp',
+        title: 'Validate Link & Extract Source Audio Track',
+        detail: `Paste any ${platformName} link and select Audio MP3 mode. Zero AI keys required.`,
+        points: [
+          `<strong>Audio-Only Fetch:</strong> Validates the ${platformName} URL and pulls the clean audio track via yt-dlp without rendering unnecessary video copies.`,
+        ],
+      },
+      {
+        tag: 'FFmpeg',
+        title: 'Transcode to 320 kbps High-Bitrate MP3',
+        detail: 'FFmpeg processes the pulled audio track through FFmpegExtractAudio into a standardized high-quality MP3.',
+        points: [
+          '<strong>Uniform Quality:</strong> Outputs clean 320 kbps stereo MP3 compatible with editors, DAWs, and mobile players.',
+        ],
+      },
+      {
+        tag: 'Storage + UI',
+        title: 'Save to 05-Audio-MP3 & Workspace',
+        detail: 'Completed MP3 tracks share the central audio folder across platforms, separated cleanly by Workspace.',
+        points: [
+          '<strong>Destination & Playback:</strong> Stores the .mp3 file + meta.json inside 05-Audio-MP3\\{Workspace}, tagged as an Audio MP3 workspace and kept separate from video workspaces.',
+        ],
+      },
+    ],
+  };
+}
+
 const GUIDE_WORKFLOWS = {
   youtube: {
     canvasId: 'wfYoutubeCanvas',
@@ -537,14 +623,14 @@ const GUIDE_WORKFLOWS = {
     summaryId: 'wfYoutubeSummary',
     modes: {
       ai_clip: {
-        summary: 'Pipeline for AI Short Clips: requires an LLM key (and a Groq, Gemini, or ElevenLabs key if the video has no captions).',
+        summary: 'Dedicated AI Clipper tab pipeline: runs with an LLM key or 100% offline with Local (No API Key) + Auto (YouTube Captions First).',
         phases: ['1. Input', '2. Speech & Cache', '3. AI & Render', '4. Output'],
         studio: [
           {
             align: 'bottom',
             nodes: [
               { id: 'u-url', kind: 'box', label: 'YouTube URL', step: 0 },
-              { id: 'u-cfg', kind: 'pill', label: 'Config & Start', step: 0 },
+              { id: 'u-cfg', kind: 'pill', label: 'Framing & Options', step: 0 },
             ],
           },
           { align: 'bottom', nodes: [] },
@@ -562,31 +648,31 @@ const GUIDE_WORKFLOWS = {
           {
             align: 'top',
             nodes: [
-              { id: 'p-dlp', kind: 'box', label: 'yt-dlp + Deno', step: 1 },
-              { id: 'p-h264', kind: 'pill', label: '1080p H.264', step: 1 },
+              { id: 'p-dlp', kind: 'box', label: 'yt-dlp + Fast Partial', step: 1 },
+              { id: 'p-h264', kind: 'pill', label: '1080p H.264 / MKV', step: 1 },
             ],
           },
           {
             align: 'top',
             nodes: [
               { id: 'p-stt', kind: 'box', label: 'Transcription', step: 1 },
-              { id: 'p-srt', kind: 'pill', label: 'Captions / .SRT', step: 1 },
+              { id: 'p-srt', kind: 'pill', label: 'YouTube Captions / .SRT', step: 1 },
               { id: 'p-asr', kind: 'pill', label: 'Groq · Gemini · ElevenLabs · Whisper', step: 1 },
             ],
           },
           {
             align: 'top',
             nodes: [
-              { id: 'p-ai', kind: 'box', label: 'Virality + FFmpeg', step: 2 },
-              { id: 'p-llm', kind: 'pill', label: 'LLM Hook Score', step: 2 },
-              { id: 'p-crop', kind: 'pill', label: 'Crop / Face Track', step: 2 },
+              { id: 'p-ai', kind: 'box', label: 'Ranking + FFmpeg', step: 2 },
+              { id: 'p-llm', kind: 'pill', label: 'LLM or Local Offline', step: 2 },
+              { id: 'p-crop', kind: 'pill', label: 'Center · Face · Dual · Gaming', step: 2 },
             ],
           },
           {
             align: 'top',
             nodes: [
               { id: 'p-vault', kind: 'box', label: '01-AI-Clips', step: 3 },
-              { id: 'p-meta', kind: 'pill', label: 'Clips + meta.json', step: 3 },
+              { id: 'p-meta', kind: 'pill', label: 'Clean Clips + Sidecars', step: 3 },
             ],
           },
         ],
@@ -608,40 +694,40 @@ const GUIDE_WORKFLOWS = {
         ],
         steps: [
           {
-            tag: 'Studio',
-            title: 'Input URL & Configuration',
-            detail: 'Paste a YouTube video URL in Studio. Before dispatching the job, Luna validates URL format and public host safety, fetches quick metadata, and locks in your rendering preferences.',
+            tag: 'AI Clipper',
+            title: 'Input URL & Framing Configuration',
+            detail: 'Open the dedicated AI Clipper tab and paste a YouTube URL. Luna validates the link, fetches quick metadata, and locks in your ratio, clip count, framing mode, and optional Moment Focus.',
             points: [
               '<strong>Target Aspect Ratio:</strong> Choose 9:16 (vertical Reels/Shorts/TikTok), 16:9, 1:1, or 3:4.',
-              '<strong>Clip Count & Framing:</strong> Pick between 3 to 7 clips and select either fast Center Crop or OpenCV Face Tracking.',
-              '<strong>Dedicated Workspace:</strong> AI Short Clips always creates a fresh new workspace so each run keeps its own Clipper Canvas, source metadata, and transcripts isolated.',
+              '<strong>Framing Modes:</strong> Pick Center Crop, Face Track (1 speaker), Dual Split (top and bottom 2 speakers, 9:16), or Gaming Split (facecam top, gameplay bottom, 9:16).',
+              '<strong>Clean Output:</strong> Generated clips stay clean without hardcoded captions so AI Clipper Studio handles all subtitle styling non-destructively.',
             ],
           },
           {
             tag: 'yt-dlp + Speech',
-            title: 'Download Source & Resolve Transcript',
-            detail: 'Luna ingests the clean high-resolution source stream via yt-dlp powered by the Deno JS runtime, then builds a time-synced transcript before touching your LLM quota.',
+            title: 'Fast Partial Ingest & Transcript',
+            detail: 'For long videos (>10m), Fast Partial fetches captions first and downloads only the exact selected clip sections with PTS timestamp precision.',
             points: [
-              '<strong>1080p H.264 Stream & Cookies:</strong> Downloads video + audio and automatically attaches cookies.txt if uploaded in Settings to bypass YouTube sign-in or 403 challenges.',
-              '<strong>Transcript Priority Chain:</strong> Checks existing local .srt cache first, then official YouTube captions, before falling back to Groq Cloud Whisper, Gemini audio transcription, ElevenLabs Scribe, or local Faster-Whisper.',
+              '<strong>Auto (YouTube Captions First):</strong> Reads built-in YouTube json3/VTT captions for free before falling back to Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper.',
+              '<strong>Cookies Support:</strong> Automatically attaches cookies.txt if uploaded in Settings to bypass YouTube sign-in or 403 challenges.',
             ],
           },
           {
-            tag: 'LLM + FFmpeg',
-            title: 'Virality Scoring, Reframing & Rendering',
-            detail: 'Your configured LLM scans the timestamped transcript to find standalone hooks, then FFmpeg cuts and reframes each selected moment cleanly.',
+            tag: 'Ranking + FFmpeg',
+            title: 'Moment Scoring, Reframing & Rendering',
+            detail: 'Ranks standalone hooks using Gemini, OpenAI-compatible models, or Local (No API Key) offline scoring, then renders clips in parallel with hardware acceleration.',
             points: [
-              '<strong>Hook Scoring (0–100):</strong> Uses your OpenAI-compatible endpoint or Gemini model to rank self-contained segments with non-overlapping timestamps.',
-              '<strong>Reframe & Encode:</strong> Slices the video accurately per timestamp and applies Center Crop or OpenCV face centering into ready-to-upload MP4 files (without hardcoded burned captions).',
+              '<strong>Hook Scoring (0-100):</strong> Ranks standalone story arcs with complete opening and closing boundaries into distinct non-overlapping clips.',
+              '<strong>Clean Single-Pass Render:</strong> Cuts and reframes each highlight directly at exact sentence and pause boundaries for natural pacing.',
             ],
           },
           {
-            tag: 'Storage + UI',
-            title: 'Save to Workspace & Clipper Canvas',
-            detail: 'Finished clips are indexed atomically and handed back to the Studio UI so you can inspect results right away.',
+            tag: 'Storage + Studio',
+            title: 'Save to Workspace & AI Clipper Studio',
+            detail: 'Finished clips and synced subtitle sidecars are indexed into a dedicated workspace under 01-AI-Clips.',
             points: [
-              '<strong>Folder Structure:</strong> Saves every rendered MP4 along with meta.json (score, timestamps, summary, and provider metadata) into 01-AI-Clips\\{Workspace}.',
-              '<strong>Clipper Canvas & AI Studio:</strong> Preview clips, export a batch .ZIP archive, or open any clip in AI Clipper Studio to burn in Selene subtitles and mix background music non-destructively.',
+              '<strong>Folder Structure:</strong> Saves clean MP4 clips, transcript sidecars, and meta.json into 01-AI-Clips\\{Workspace}.',
+              '<strong>AI Clipper Studio:</strong> Apply 6 subtitle styles, verify with Check Frame, translate captions, mix background music, or run Multi-Ratio batch export.',
             ],
           },
         ],
@@ -672,7 +758,7 @@ const GUIDE_WORKFLOWS = {
             align: 'top',
             nodes: [
               { id: 'p-dlp', kind: 'box', label: 'yt-dlp Mux', step: 1 },
-              { id: 'p-res', kind: 'pill', label: '1080p / 720p / 480p', step: 1 },
+              { id: 'p-res', kind: 'pill', label: '1080p / 720p', step: 1 },
             ],
           },
           {
@@ -680,7 +766,6 @@ const GUIDE_WORKFLOWS = {
             nodes: [
               { id: 'p-ff', kind: 'box', label: 'FFmpeg Format', step: 1 },
               { id: 'p-ratio', kind: 'pill', label: 'Aspect Ratio Crop', step: 1 },
-              { id: 'p-fps', kind: 'pill', label: 'Auto / 60 / 30 FPS', step: 1 },
             ],
           },
           {
@@ -697,7 +782,6 @@ const GUIDE_WORKFLOWS = {
           { from: 'p-dlp', to: 'p-res', route: 'left-branch', style: 'green' },
           { from: 'p-dlp', to: 'p-ff', route: 'h', style: 'green' },
           { from: 'p-ff', to: 'p-ratio', route: 'left-branch', style: 'green' },
-          { from: 'p-ff', to: 'p-fps', route: 'left-branch', style: 'green' },
           { from: 'p-ff', to: 'p-out', route: 'h', style: 'green' },
           { from: 'p-out', to: 'p-meta', route: 'left-branch', style: 'green' },
           { from: 'p-out', to: 'u-vault', route: 'v-up', style: 'dashed', badge: { color: '#22c55e', text: 'Ready' } },
@@ -708,20 +792,20 @@ const GUIDE_WORKFLOWS = {
           {
             tag: 'Studio',
             title: 'Input URL & Format Options',
-            detail: 'Paste a standard YouTube or Shorts URL and choose your desired resolution, aspect ratio, and frame rate without configuring any AI API keys.',
+            detail: 'Paste a standard YouTube or Shorts URL and choose your desired resolution and aspect ratio without configuring any AI API keys.',
             points: [
-              '<strong>Video Quality:</strong> Select 1080p, 720p, or 480p depending on speed vs. file size requirements.',
-              '<strong>Ratio & Frame Rate:</strong> Keep Original / Auto FPS to preserve native source frame rate at full speed, or enforce 9:16 / 3:4 / 1:1 crop and 60 or 30 FPS output.',
+              '<strong>Video Quality:</strong> Select 1080p or 720p. Luna automatically fetches the highest native frame rate available (60 FPS when offered, otherwise 30/24 FPS).',
+              '<strong>Aspect Ratio:</strong> Keep Original to preserve native dimensions with zero re-encoding, or enforce 9:16 Vertical, 3:4 Portrait, or 1:1 Square crop.',
               '<strong>Clean Workspace Type:</strong> Create a new workspace or append only into an existing YouTube Full Video workspace (cross-type merges are blocked).',
             ],
           },
           {
             tag: 'yt-dlp + FFmpeg',
-            title: 'Download, Mux & Conditional Re-Encoding',
+            title: 'Download, Mux & Conditional Crop',
             detail: 'Luna pulls separate best-match video and audio streams via yt-dlp + Deno runtime and merges them into a standard H.264 MP4 container.',
             points: [
-              '<strong>Direct Stream Copy vs. Re-Encode:</strong> When Original ratio and Auto FPS are selected, muxing finishes quickly without re-encoding pixels.',
-              '<strong>Custom Format Conversion:</strong> If a cropped aspect ratio or fixed FPS (60/30) is chosen, FFmpeg applies center framing and frame-rate normalization automatically.',
+              '<strong>Direct Stream Copy vs. Crop Re-Encode:</strong> When Original ratio is selected, muxing finishes quickly without re-encoding pixels and keeps exact native FPS.',
+              '<strong>Custom Aspect Ratio:</strong> If 9:16, 3:4, or 1:1 crop is chosen, FFmpeg applies clean center framing while preserving native frame rate.',
             ],
           },
           {
@@ -997,6 +1081,7 @@ const GUIDE_WORKFLOWS = {
           },
         ],
       },
+      mp3: createSocialMp3Workflow('Instagram Reels', 'Reels URL'),
     },
   },
   tiktok: {
@@ -1087,89 +1172,7 @@ const GUIDE_WORKFLOWS = {
           },
         ],
       },
-      mp3: {
-        summary: 'Extract TikTok audio track or song directly to 320 kbps MP3. No API key needed.',
-        phases: ['1. Input', '2. Extract Audio', '3. Output'],
-        studio: [
-          {
-            align: 'bottom',
-            nodes: [
-              { id: 'u-url', kind: 'box', label: 'TikTok URL', step: 0 },
-              { id: 'u-cfg', kind: 'pill', label: 'Audio MP3 Mode', step: 0 },
-            ],
-          },
-          { align: 'bottom', nodes: [] },
-          {
-            align: 'bottom',
-            nodes: [
-              { id: 'u-open', kind: 'pill', label: 'Open Folder', step: 2 },
-              { id: 'u-play', kind: 'pill', label: 'Play Audio', step: 2 },
-              { id: 'u-vault', kind: 'box', label: 'Workspace', step: 2 },
-            ],
-          },
-        ],
-        pipeline: [
-          {
-            align: 'top',
-            nodes: [
-              { id: 'p-dlp', kind: 'box', label: 'yt-dlp Audio', step: 0 },
-              { id: 'p-trk', kind: 'pill', label: 'Fetch Audio Track', step: 0 },
-            ],
-          },
-          {
-            align: 'top',
-            nodes: [
-              { id: 'p-ff', kind: 'box', label: 'FFmpeg Transcode', step: 1 },
-              { id: 'p-br', kind: 'pill', label: '320 kbps MP3', step: 1 },
-            ],
-          },
-          {
-            align: 'top',
-            nodes: [
-              { id: 'p-out', kind: 'box', label: '05-Audio-MP3', step: 2 },
-              { id: 'p-meta', kind: 'pill', label: 'MP3 + meta.json', step: 2 },
-            ],
-          },
-        ],
-        edges: [
-          { from: 'u-url', to: 'u-cfg', route: 'v', style: 'green' },
-          { from: 'u-cfg', to: 'p-dlp', route: 'v', style: 'dashed', badge: { color: '#a855f7', text: 'Submit' } },
-          { from: 'p-dlp', to: 'p-trk', route: 'left-branch', style: 'green' },
-          { from: 'p-dlp', to: 'p-ff', route: 'h', style: 'green' },
-          { from: 'p-ff', to: 'p-br', route: 'left-branch', style: 'green' },
-          { from: 'p-ff', to: 'p-out', route: 'h', style: 'green' },
-          { from: 'p-out', to: 'p-meta', route: 'left-branch', style: 'green' },
-          { from: 'p-out', to: 'u-vault', route: 'v-up', style: 'dashed', badge: { color: '#22c55e', text: 'Ready' } },
-          { from: 'u-vault', to: 'u-play', route: 'right-up', style: 'green' },
-          { from: 'u-vault', to: 'u-open', route: 'right-up', style: 'green' },
-        ],
-        steps: [
-          {
-            tag: 'Studio + yt-dlp',
-            title: 'Validate Link & Extract Source Audio Track',
-            detail: 'Paste any TikTok video or sound link and select Audio MP3 mode. Zero AI keys required.',
-            points: [
-              '<strong>Audio-Only Fetch:</strong> Validates the TikTok URL and pulls the clean audio track via yt-dlp without rendering unnecessary video copies.',
-            ],
-          },
-          {
-            tag: 'FFmpeg',
-            title: 'Transcode to 320 kbps High-Bitrate MP3',
-            detail: 'FFmpeg processes the pulled audio track through FFmpegExtractAudio into a standardized high-quality MP3.',
-            points: [
-              '<strong>Uniform Quality:</strong> Outputs clean 320 kbps stereo MP3 compatible with editors, DAWs, and mobile players.',
-            ],
-          },
-          {
-            tag: 'Storage + UI',
-            title: 'Save to 05-Audio-MP3 & Workspace',
-            detail: 'Completed MP3 tracks share the central audio folder across platforms, separated cleanly by Workspace.',
-            points: [
-              '<strong>Destination & Playback:</strong> Stores the .mp3 file + meta.json inside 05-Audio-MP3\\{Workspace}, tagged as an Audio MP3 workspace and kept separate from video workspaces.',
-            ],
-          },
-        ],
-      },
+      mp3: createSocialMp3Workflow('TikTok', 'TikTok URL'),
     },
   },
 };

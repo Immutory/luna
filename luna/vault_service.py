@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 import re
+import urllib.parse
 import uuid
 
 from . import storage_manager
@@ -754,11 +755,23 @@ def rename_vault_item(item_id: str, new_name: str, title_only: bool = False) -> 
         if disk_err:
             return {"status": disk_err}
 
+        # Keep paired subtitle sidecars aligned with the renamed video file
+        if did_disk_rename and abs_old:
+            old_stem = os.path.splitext(abs_old)[0]
+            new_stem = os.path.splitext(new_path)[0]
+            for side_ext in (".srt", ".words.json"):
+                if os.path.isfile(f"{old_stem}{side_ext}") and not os.path.exists(f"{new_stem}{side_ext}"):
+                    try:
+                        os.rename(f"{old_stem}{side_ext}", f"{new_stem}{side_ext}")
+                    except OSError:
+                        pass
+
         rel = os.path.relpath(new_path, root_abs).replace("\\", "/")
+        rel_url = urllib.parse.quote(rel, safe="/")
         target_item["filename"] = new_filename
         target_item["title"] = new_filename
         target_item["file_path"] = new_path
-        target_item["url"] = f"/media-vault/{rel}"
+        target_item["url"] = f"/media-vault/{rel_url}"
 
         try:
             _atomic_write_json(meta_path, payload_to_write)
@@ -793,9 +806,12 @@ def get_storage_stats() -> Dict[str, Any]:
     total_bytes = 0
     total_files = 0
 
+    _INTERNAL_DIRS = frozenset({"covers", "studio_cache", "studio_assets", "crop_tracks"})
+    _INTERNAL_FILES = frozenset({INDEX_FILE_NAME, "studio_state.json", "transcript.srt", "transcript.words.json"})
+
     if os.path.exists(root):
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-            if os.path.basename(dirpath) == "covers":
+            if os.path.basename(dirpath) in _INTERNAL_DIRS:
                 dirnames[:] = []
                 continue
             if storage_manager.is_temp_job_directory(root, dirpath, filenames):
@@ -803,7 +819,7 @@ def get_storage_stats() -> Dict[str, Any]:
                 continue
             dirnames[:] = [
                 d for d in dirnames
-                if d != "covers"
+                if d not in _INTERNAL_DIRS
                 and not d.startswith(".")
                 and not storage_manager.is_temp_job_directory(root, os.path.join(dirpath, d), _safe_listdir(os.path.join(dirpath, d)))
             ]
@@ -811,10 +827,10 @@ def get_storage_stats() -> Dict[str, Any]:
                 # Never count loose temporary downloads/subtitles in the root of output/.
                 continue
             for f in filenames:
-                if f == INDEX_FILE_NAME or f.startswith("."):
+                if f in _INTERNAL_FILES or f.startswith("."):
                     continue
-                # Partial downloads and temp files are not library content.
-                if f.endswith((".part", ".ytdl", ".tmp")):
+                # Partial downloads, temp files, and subtitle sidecars are not library media items.
+                if f.endswith((".part", ".ytdl", ".tmp", ".words.json", ".srt")):
                     continue
                 fp = os.path.join(dirpath, f)
                 try:

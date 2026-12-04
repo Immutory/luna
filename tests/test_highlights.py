@@ -71,7 +71,7 @@ class TestHighlights(unittest.TestCase):
 
         def llm(prompt):
             prompts.append(prompt)
-            if len(prompts) <= highlights.ATTEMPTS:
+            if "0 [00:00.0]" in prompt:
                 raise ValueError("first window fails")
             first = int(prompt.split("Transcript:\n", 1)[1].split(" ", 1)[0])
             return json.dumps({"clips": [{"first": first, "last": first + 5, "score": 50}]})

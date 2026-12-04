@@ -36,7 +36,7 @@ import yt_dlp
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -75,7 +75,13 @@ from .clipper.config import (
     transcribe_provider,
     transcribe_provider_label,
 )
-from .clipper.downloader import CLIPPER_FORMAT_SORT, YOUTUBE_FORMAT_SORT, YTDLP_DOWNLOAD_TUNING, create_youtube_dl
+from .clipper.downloader import (
+    CLIPPER_FORMAT_SORT,
+    YOUTUBE_FORMAT_SORT,
+    YTDLP_DOWNLOAD_TUNING,
+    create_youtube_dl,
+    prune_video_cache,
+)
 from .clipper.highlights import clean_caption
 from .updater import (
     apply_update as run_app_update,
@@ -345,13 +351,14 @@ def _prune_old_jobs(max_keep: int = 50):
         _cleanup_job_output(k)
 
 
-def cleanup_expired_jobs(max_age_days: int = 30) -> int:
-    """Delete output/<job> folders older than max_age_days that no live job owns.
+def cleanup_expired_jobs(max_age_hours: float = 24.0, max_age_days: Optional[int] = None) -> int:
+    """Delete output/<job> folders older than max_age_hours (default 24h) that no live job owns.
 
     Media Vault keeps its own copy of everything that was saved, so these folders are
-    only the transient working copies. Only 8-hex job ids are touched.
+    only transient crash/working leftovers. Only 8-hex job ids are touched.
     """
-    cutoff = time.time() - max_age_days * 86400
+    age_seconds = (max_age_days * 86400.0) if max_age_days is not None else (float(max_age_hours) * 3600.0)
+    cutoff = time.time() - max(0.0, age_seconds)
     removed = 0
     try:
         entries = os.listdir(OUTPUT_DIR)
@@ -588,7 +595,6 @@ def is_youtube_short_url(url: str) -> bool:
 
 _SHORT_BLOCKED_ACTIONS = {
     "type_yt_ai_clip": "AI Short Clips is unavailable for YouTube Shorts. Use Full HD Video instead.",
-    "type_ig_ai_clip": "AI Short Clips is unavailable for YouTube Shorts. Use Full HD Video instead.",
     "ai_clip": "AI Short Clips is unavailable for YouTube Shorts. Use Full HD Video instead.",
     "type_yt_clip": "Video Trimmer is unavailable for YouTube Shorts. Use Full HD Video instead.",
     "manual_clip": "Video Trimmer is unavailable for YouTube Shorts. Use Full HD Video instead.",
@@ -605,6 +611,15 @@ def _enforce_youtube_short_policy(req: "ProcessRequest") -> "ProcessRequest":
     if req.aspect_ratio != "original":
         return req.model_copy(update={"aspect_ratio": "original"})
     return req
+
+
+def _enforce_ai_clip_platform_policy(req: "ProcessRequest") -> None:
+    """Reject non-YouTube URLs when AI Clipper is requested."""
+    if req.action in ("type_yt_ai_clip", "ai_clip") and detect_platform(req.url) != "youtube":
+        raise HTTPException(
+            status_code=400,
+            detail="AI Clipper only supports YouTube URLs. Use Downloader in Studio for Instagram or TikTok.",
+        )
 
 
 def _safe_join(base_dir: str, *parts: str) -> str:
@@ -658,6 +673,8 @@ def create_progress_hook(job_id: str, finished_pct: Optional[float] = None):
         event = job_cancel_events.get(job_id)
         if event is not None and event.is_set():
             raise RuntimeError("CANCELLED_BY_USER")
+        if jobs.get(job_id, {}).get("stage") == "fetching_sections":
+            return
         info_d = d.get("info_dict") or {}
         vcodec = info_d.get("vcodec")
         acodec = info_d.get("acodec")
@@ -729,7 +746,7 @@ def create_progress_hook(job_id: str, finished_pct: Optional[float] = None):
             if finished_pct is not None:
                 # A job that still has to re-encode is not done when bytes stop.
                 jobs[job_id]["progress"] = finished_pct
-            elif jobs.get(job_id, {}).get("action") in ("type_yt_ai_clip", "type_ig_ai_clip", "ai_clip"):
+            elif jobs.get(job_id, {}).get("action") in ("type_yt_ai_clip", "ai_clip"):
                 jobs[job_id]["progress"] = 25.0
             else:
                 jobs[job_id]["progress"] = 100.0
@@ -738,25 +755,15 @@ def create_progress_hook(job_id: str, finished_pct: Optional[float] = None):
 
 # Download engines
 def _youtube_video_format_selector(quality: str = "1080", fps: str = "auto") -> str:
-    h = {"1080": 1080, "720": 720, "480": 480, "360": 360}.get(quality, 1080)
-    fallback = (
+    """Select the requested quality tier while preferring the highest native FPS (e.g. 60 FPS)."""
+    h = {"1080": 1080, "720": 720}.get(quality, 1080)
+    return (
+        f"bestvideo[height={h}][fps>=50]+bestaudio[format_note*=original]/"
+        f"bestvideo[height={h}][fps>=50]+bestaudio/"
         f"bestvideo[height<={h}]+bestaudio[format_note*=original]/"
         f"bestvideo[height<={h}]+bestaudio/"
         f"best[height<={h}]/best"
     )
-    if fps == "60":
-        return (
-            f"bestvideo[height<={h}][fps>=50]+bestaudio[format_note*=original]/"
-            f"bestvideo[height<={h}][fps>=50]+bestaudio/"
-            f"{fallback}"
-        )
-    if fps == "30":
-        return (
-            f"bestvideo[height<={h}][fps<=32]+bestaudio[format_note*=original]/"
-            f"bestvideo[height<={h}][fps<=32]+bestaudio/"
-            f"{fallback}"
-        )
-    return fallback
 
 
 def download_youtube_video(
@@ -984,7 +991,7 @@ def download_mp3(
     meta_out: Optional[Dict[str, Any]] = None,
 ) -> str:
     base_opts = {
-        "format": "bestaudio[format_note*=original]/bestaudio/best",
+        "format": "bestaudio[format_note*=original]/bestaudio/ba*/best",
         "outtmpl": os.path.join(output_dir, "audio.%(ext)s"),
         "noplaylist": True,
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
@@ -1022,11 +1029,11 @@ def extract_clip_segment(
     cancel_event: Optional[threading.Event] = None,
 ) -> str:
     if ratio in ("9:16", "916"):
-        vf = "crop=ih*9/16:ih,scale=1080:1920"
+        vf = "crop=ih*9/16:ih,scale=1080:1920,setsar=1"
     elif ratio in ("3:4", "34"):
-        vf = "crop=ih*3/4:ih,scale=810:1080"
+        vf = "crop=ih*3/4:ih,scale=810:1080,setsar=1"
     elif ratio in ("1:1", "11"):
-        vf = "crop=min(iw\\,ih):min(iw\\,ih),scale=1080:1080"
+        vf = "crop=min(iw\\,ih):min(iw\\,ih),scale=1080:1080,setsar=1"
     elif ratio in ("original", "source"):
         vf = ""
     else:
@@ -1132,42 +1139,24 @@ def _probe_source_fps(input_path: str) -> Optional[float]:
 def _evaluate_video_reencode(
     input_path: str, ratio: str = "original", fps: str = "auto"
 ) -> Tuple[bool, Optional[float], Optional[str]]:
-    """Decide whether FFmpeg re-encoding is genuinely needed.
-
-    Returns ``(needs_reencode, probed_fps, effective_fps_flag)``.
-    - Native 60 FPS streams already satisfy target ``60`` without re-encoding.
-    - Lower-FPS sources (<50 fps) are never fake-upsampled to 60 FPS via frame duplication.
-    - Target ``30`` only re-encodes when the downloaded stream actually exceeds 33 FPS.
-    """
+    """Decide whether FFmpeg re-encoding is needed (aspect ratio crop only; native FPS is preserved)."""
     ratio_changed = ratio not in ("original", "source", "", None)
-    target_fps = fps if fps in ("60", "30") else "auto"
-    src_fps = _probe_source_fps(input_path) if target_fps != "auto" else None
-
-    effective_fps_flag: Optional[str] = None
-    if target_fps == "30" and src_fps is not None and src_fps > 33.0:
-        effective_fps_flag = "30"
-
-    needs_reencode = ratio_changed or (effective_fps_flag is not None)
-    return needs_reencode, src_fps, effective_fps_flag
+    return ratio_changed, None, None
 
 
 def format_video_target(input_path: str, ratio: str = "original", fps: str = "auto", cancel_event: Optional[threading.Event] = None) -> str:
     """
-    Format full video to target aspect ratio (original, 9:16, 3:4, 1:1) and FPS (auto, 60, 30).
-    Skips redundant re-encoding when aspect ratio is unchanged and FPS already matches
-    (or cannot be natively upsampled).
+    Format full video to target aspect ratio (original, 9:16, 3:4, 1:1) while preserving native source FPS.
+    Skips re-encoding completely when aspect ratio is Original.
     """
-    needs_reencode, _, effective_fps = _evaluate_video_reencode(input_path, ratio=ratio, fps=fps)
+    needs_reencode, _, _ = _evaluate_video_reencode(input_path, ratio=ratio, fps=fps)
     if not needs_reencode:
         return input_path
 
     base_dir = os.path.dirname(input_path)
     base_name, _ = os.path.splitext(os.path.basename(input_path))
     ratio_tag = ratio.replace(":", "x") if ratio != "original" else ""
-    fps_tag = f"{effective_fps}fps" if effective_fps else ""
-    suffix = f"_{ratio_tag}" if ratio_tag else ""
-    if fps_tag:
-        suffix += f"_{fps_tag}"
+    suffix = f"_{ratio_tag}" if ratio_tag else "_formatted"
     out_path = os.path.join(base_dir, f"{base_name}{suffix}.mp4")
 
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", input_path]
@@ -1178,24 +1167,21 @@ def format_video_target(input_path: str, ratio: str = "original", fps: str = "au
         upscale_ok = src_h is None or src_h >= 1080
         if ratio in ("9:16", "916"):
             vf_filters.append(
-                "crop=ih*9/16:ih,scale=1080:1920" if upscale_ok else "crop=trunc(ih*9/16/2)*2:trunc(ih/2)*2,setsar=1"
+                "crop=ih*9/16:ih,scale=1080:1920,setsar=1" if upscale_ok else "crop=trunc(ih*9/16/2)*2:trunc(ih/2)*2,setsar=1"
             )
         elif ratio in ("3:4", "34"):
             vf_filters.append(
-                "crop=ih*3/4:ih,scale=810:1080" if upscale_ok else "crop=trunc(ih*3/4/2)*2:trunc(ih/2)*2,setsar=1"
+                "crop=ih*3/4:ih,scale=810:1080,setsar=1" if upscale_ok else "crop=trunc(ih*3/4/2)*2:trunc(ih/2)*2,setsar=1"
             )
         elif ratio in ("1:1", "11"):
             vf_filters.append(
-                "crop=min(iw\\,ih):min(iw\\,ih),scale=1080:1080"
+                "crop=min(iw\\,ih):min(iw\\,ih),scale=1080:1080,setsar=1"
                 if upscale_ok
                 else "crop=trunc(min(iw\\,ih)/2)*2:trunc(min(iw\\,ih)/2)*2,setsar=1"
             )
 
     if vf_filters:
         cmd.extend(["-vf", ",".join(vf_filters)])
-
-    if effective_fps in ("60", "30"):
-        cmd.extend(["-r", effective_fps])
 
     cmd.extend([
         *_get_encoder_flags(),
@@ -1217,13 +1203,23 @@ class InfoRequest(BaseModel):
 class ProcessRequest(BaseModel):
     url: str
     action: Literal[
-        "type_yt_ai_clip", "type_ig_ai_clip", "type_yt_video", "type_yt_short", "type_yt_mp3",
-        "type_ig_reels", "ig_reels", "type_tt_video", "tt_video",
+        "type_yt_ai_clip", "type_yt_video", "type_yt_short", "type_yt_mp3",
+        "type_ig_reels", "ig_reels", "type_ig_mp3", "type_tt_video", "tt_video",
         "type_tt_mp3", "type_yt_clip", "ai_clip", "mp3", "manual_clip",
     ]
-    num_clips: int = Field(5, ge=1, le=20)
+    num_clips: int = Field(5, ge=1, le=15)
+    clip_duration_mode: Literal["auto", "custom"] = "auto"
+    min_clip_sec: int = Field(40, ge=35, le=85)
+    max_clip_sec: int = Field(55, ge=40, le=90)
     aspect_ratio: str = "9:16"
     use_face_detect: bool = False
+    framing_mode: Literal["auto", "dual_face", "gaming"] = "auto"
+    fast_mode: bool = True
+    zero_api: bool = False
+    burn_captions: bool = False
+    focus_prompt: Optional[str] = None
+    compile_mode: bool = False
+    hook_5s: bool = False
     quality: str = "1080"
     fps: Optional[str] = "auto"
     clip_language: Optional[str] = None
@@ -1245,13 +1241,13 @@ class ProcessRequest(BaseModel):
     @classmethod
     def _check_quality(cls, value: str) -> str:
         cleaned = str(value or "").strip()
-        return cleaned if cleaned in ("1080", "720", "480", "360") else "1080"
+        return cleaned if cleaned in ("1080", "720") else "1080"
 
     @field_validator("fps")
     @classmethod
     def _check_fps(cls, value: Optional[str]) -> str:
-        cleaned = str(value or "auto").strip()
-        return cleaned if cleaned in ("auto", "30", "60") else "auto"
+        # Native highest FPS is always preserved automatically (manual FPS toggle removed).
+        return "auto"
 
     @field_validator("clip_language")
     @classmethod
@@ -1271,10 +1267,26 @@ class ProcessRequest(BaseModel):
         cleaned = " ".join(str(value).split()).strip()
         return cleaned[:80] or None
 
+    @field_validator("focus_prompt")
+    @classmethod
+    def _check_focus_prompt(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = " ".join(str(value).split()).strip()
+        return cleaned[:240] or None
+
     @model_validator(mode="after")
     def _normalize_face_detect(self) -> "ProcessRequest":
         if self.aspect_ratio in ("16:9", "original"):
             self.use_face_detect = False
+            self.framing_mode = "auto"
+        elif self.framing_mode in ("dual_face", "gaming"):
+            self.use_face_detect = True
+        if self.clip_duration_mode == "auto":
+            self.min_clip_sec = 40
+            self.max_clip_sec = 55
+        elif self.max_clip_sec < self.min_clip_sec + 5:
+            raise ValueError("Max clip duration must be at least 5 seconds greater than min clip duration.")
         return self
 
 
@@ -1653,128 +1665,6 @@ def _ytdlp_has_subtitles(url: str) -> Optional[bool]:
         return None
 
 
-_FPS_CHECK_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_FPS_CHECK_TTL_SEC = 300.0
-
-
-def _analyze_youtube_formats_fps(formats: Any) -> Dict[str, Any]:
-    """Derive reliable tri-state 60 FPS availability from yt-dlp format list.
-
-    Returns ``has_60fps`` as:
-    - ``True`` when at least one video stream explicitly offers >= 50 FPS
-    - ``False`` only when HD/multi-stream DASH formats are present and all are < 50 FPS
-    - ``None`` when format data is missing or throttled (fail-open; never false-lock)
-    """
-    if not isinstance(formats, list) or not formats:
-        return {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-
-    video_streams: List[Tuple[int, float]] = []
-    for f in formats:
-        if not isinstance(f, dict):
-            continue
-        vcodec = str(f.get("vcodec") or "").strip().lower()
-        if not vcodec or vcodec == "none":
-            continue
-        h_raw = f.get("height")
-        w_raw = f.get("width")
-        fps_raw = f.get("fps")
-        try:
-            h = int(h_raw or 0)
-            w = int(w_raw or 0)
-            fps_val = float(fps_raw or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if h <= 0 or fps_val <= 0:
-            continue
-        # Effective quality tier handles 16:9 (1920x1080->1080), 2:1 ultrawide (1920x960->960),
-        # and 9:16 vertical (1080x1920->1080) consistently.
-        eff_h = min(w, h) if w > 0 else h
-        video_streams.append((eff_h, fps_val))
-
-    if not video_streams:
-        return {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-
-    max_fps = max(fps_val for _, fps_val in video_streams)
-    max_eff_h = max(eff_h for eff_h, _ in video_streams)
-    fps_60_heights = sorted({eff_h for eff_h, fps_val in video_streams if fps_val >= 50.0})
-
-    if fps_60_heights:
-        return {
-            "has_60fps": True,
-            "max_fps": int(round(max_fps)),
-            "fps_60_heights": fps_60_heights,
-        }
-
-    # Anti-false-negative guard: only assert "no 60 FPS" when YouTube returned
-    # a real multi-format/HD manifest (not a throttled single 360p fallback stream).
-    if len(video_streams) >= 3 or max_eff_h >= 600:
-        return {
-            "has_60fps": False,
-            "max_fps": int(round(max_fps)),
-            "fps_60_heights": [],
-        }
-
-    return {"has_60fps": None, "max_fps": int(round(max_fps)), "fps_60_heights": []}
-
-
-def _probe_youtube_fps_sync(url: str) -> Dict[str, Any]:
-    try:
-        opts = get_ytdl_base_opts({
-            "skip_download": True,
-            "noplaylist": True,
-            "quiet": True,
-            "no_warnings": True,
-            "ignore_no_formats_error": True,
-            "socket_timeout": 6,
-            "extractor_args": {"youtube": {"player_skip": ["js"]}},
-        })
-        with create_youtube_dl(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-        if not isinstance(info, dict):
-            return {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-        return _analyze_youtube_formats_fps(info.get("formats"))
-    except Exception:
-        return {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-
-
-@app.get("/api/check-fps")
-async def api_check_fps(url: str = Query(...)):
-    """Check whether a YouTube video genuinely offers native 60 FPS streams (tri-state, fail-open)."""
-    clean_url = (url or "").strip()
-    if not clean_url:
-        raise HTTPException(status_code=400, detail="URL is required")
-    problem = external_url_problem(clean_url)
-    if problem:
-        raise HTTPException(status_code=400, detail=problem)
-    if detect_platform(clean_url) != "youtube":
-        return {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-
-    yt_m = re.search(
-        r"(?:youtu\.be\/|youtube\.com\/(?:shorts\/|watch\?v=|embed\/|v\/|live\/))([a-zA-Z0-9_-]{11})",
-        clean_url,
-    )
-    cache_key = yt_m.group(1) if yt_m else clean_url
-    now = time.time()
-    cached = _FPS_CHECK_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _FPS_CHECK_TTL_SEC:
-        return cached[1]
-
-    try:
-        result = await asyncio.wait_for(
-            asyncio.to_thread(_probe_youtube_fps_sync, clean_url),
-            timeout=9.0,
-        )
-    except Exception:
-        result = {"has_60fps": None, "max_fps": None, "fps_60_heights": []}
-
-    if result.get("has_60fps") is not None:
-        if len(_FPS_CHECK_CACHE) >= 64:
-            oldest_key = min(_FPS_CHECK_CACHE, key=lambda k: _FPS_CHECK_CACHE[k][0])
-            _FPS_CHECK_CACHE.pop(oldest_key, None)
-        _FPS_CHECK_CACHE[cache_key] = (now, result)
-    return result
-
-
 @app.get("/api/check-transcript")
 async def api_check_transcript(url: str = Query(...)):
     """Check if YouTube video has native transcript/subtitles cleanly."""
@@ -2010,6 +1900,11 @@ def _save_project_to_vault(
     transcribe_provider: Optional[str] = None,
     aspect_ratio: Optional[str] = None,
     transcript: Optional[Dict[str, Any]] = None,
+    scoring_mode: Optional[str] = None,
+    download_mode: Optional[str] = None,
+    framing_mode: Optional[str] = None,
+    hook_5s: Optional[bool] = None,
+    burn_captions: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Save all generated media files for a workspace into its dedicated folder,
@@ -2058,19 +1953,47 @@ def _save_project_to_vault(
                         fname = f"{stem}_{uuid.uuid4().hex[:6]}{suffix}"
                         dst_path = os.path.join(target_vault_dir, fname)
                     shutil.copy2(src_path, dst_path)
+                    # Preserve per-clip subtitle sidecars (.srt and .words.json) for hook_5s / multi-segment clips
+                    src_stem = os.path.splitext(src_path)[0]
+                    dst_stem = os.path.splitext(dst_path)[0]
+                    for side_ext in (".srt", ".words.json"):
+                        src_side = f"{src_stem}{side_ext}"
+                        if os.path.isfile(src_side):
+                            try:
+                                shutil.copy2(src_side, f"{dst_stem}{side_ext}")
+                            except OSError:
+                                pass
                 rel = os.path.relpath(dst_path, storage_root_path).replace("\\", "/")
+                rel_url = urllib.parse.quote(rel, safe="/")
+                is_zero_api_item = (
+                    item.get("clip_mode") == "zero_api"
+                    or (scoring_mode == "local" and item.get("score") is None and not str(item.get("title") or "").strip())
+                )
+                resolved_title = "" if is_zero_api_item else (item.get("title") or fname)
                 file_record = {
                     "id": item.get("id") or f"f_{uuid.uuid4().hex[:8]}",
-                    "title": item.get("title") or fname,
+                    "title": resolved_title,
                     "filename": fname,
                     "file_path": os.path.abspath(dst_path),
-                    "url": f"/media-vault/{rel}",
+                    "url": f"/media-vault/{rel_url}",
                     "file_size": os.path.getsize(dst_path),
                     "type": item.get("type", "video"),
                     "platform": platform,
                     "action": action,
                 }
-                for extra_k in ["score", "caption", "start_time", "end_time", "quality", "aspect_ratio", "thumbnail"]:
+                if is_zero_api_item:
+                    file_record["clip_mode"] = "zero_api"
+                    file_record["score"] = None
+                    file_record["caption"] = ""
+                    if isinstance(item.get("signal_tags"), list):
+                        file_record["signal_tags"] = [str(t) for t in item["signal_tags"] if str(t).strip()]
+                for extra_k in [
+                    "score", "caption", "start_time", "end_time", "quality",
+                    "aspect_ratio", "thumbnail", "burned_captions", "hook_5s", "cue_spans",
+                    "clip_mode", "signal_tags",
+                ]:
+                    if is_zero_api_item and extra_k in ("score", "caption"):
+                        continue
                     if extra_k in item and item[extra_k] not in (None, ""):
                         file_record[extra_k] = item[extra_k]
 
@@ -2087,7 +2010,8 @@ def _save_project_to_vault(
                             cover_dst = os.path.join(covers_dir, cover_fname)
                         shutil.copy2(thumb_src, cover_dst)
                     cover_rel = os.path.relpath(cover_dst, storage_root_path).replace("\\", "/")
-                    file_record["thumbnail"] = f"/media-vault/{cover_rel}"
+                    cover_rel_url = urllib.parse.quote(cover_rel, safe="/")
+                    file_record["thumbnail"] = f"/media-vault/{cover_rel_url}"
                     file_record["thumbnail_path"] = os.path.abspath(cover_dst)
 
                 saved_files.append(file_record)
@@ -2096,7 +2020,7 @@ def _save_project_to_vault(
             return None
 
         # Preserve full-video transcript .srt (and word-level sidecar when available) so Studio always has synced subtitles
-        if action in ("type_yt_ai_clip", "type_ig_ai_clip", "ai_clip"):
+        if action in ("type_yt_ai_clip", "ai_clip"):
             try:
                 vault_srt = os.path.join(target_vault_dir, "transcript.srt")
                 vault_words = os.path.join(target_vault_dir, "transcript.words.json")
@@ -2190,6 +2114,16 @@ def _save_project_to_vault(
                 existing_record["transcribe_provider"] = transcribe_provider
             if aspect_ratio:
                 existing_record["aspect_ratio"] = aspect_ratio
+            if scoring_mode:
+                existing_record["scoring_mode"] = scoring_mode
+            if download_mode:
+                existing_record["download_mode"] = download_mode
+            if framing_mode:
+                existing_record["framing_mode"] = framing_mode
+            if hook_5s is not None:
+                existing_record["hook_5s"] = bool(hook_5s)
+            if burn_captions is not None:
+                existing_record["burn_captions"] = bool(burn_captions)
             project_record = existing_record
         else:
             project_record = {
@@ -2206,12 +2140,56 @@ def _save_project_to_vault(
                 "folder_path": os.path.abspath(target_vault_dir),
                 "files": saved_files,
             }
+            if scoring_mode:
+                project_record["scoring_mode"] = scoring_mode
+            if download_mode:
+                project_record["download_mode"] = download_mode
+            if framing_mode:
+                project_record["framing_mode"] = framing_mode
+            if hook_5s is not None:
+                project_record["hook_5s"] = bool(hook_5s)
+            if burn_captions is not None:
+                project_record["burn_captions"] = bool(burn_captions)
 
         save_project_metadata(target_vault_dir, project_record)
-        return project_record
+        return {**project_record, "_saved_files": saved_files}
     except Exception as e:
         print(f"[Vault Project Save Error] {e}", flush=True)
         raise
+
+
+def _repoint_results_to_vault(job_id: str, saved_proj: Optional[Dict[str, Any]]) -> bool:
+    """Update jobs[job_id]['results'] preview/download URLs to Media Vault so output/<job_id>/ can be purged."""
+    if not saved_proj or job_id not in jobs:
+        return False
+    saved_files = saved_proj.get("_saved_files")
+    if not isinstance(saved_files, list) or not saved_files:
+        saved_files = saved_proj.get("files") if isinstance(saved_proj.get("files"), list) else []
+    results = jobs[job_id].get("results")
+    if not isinstance(results, list) or not results or not saved_files:
+        return False
+
+    repointed = 0
+    for idx, res_item in enumerate(results):
+        if not isinstance(res_item, dict):
+            continue
+        vf = saved_files[idx] if idx < len(saved_files) else None
+        if not isinstance(vf, dict):
+            continue
+        v_path = vf.get("file_path")
+        v_url = vf.get("url")
+        v_id = vf.get("id")
+        if not (v_path and os.path.isfile(v_path) and v_url and v_id):
+            continue
+        res_item["url"] = v_url
+        res_item["filename"] = vf.get("filename") or res_item.get("filename")
+        res_item["vault_item_id"] = v_id
+        res_item["vault_file_path"] = v_path
+        res_item["download_url"] = f"/api/vault/download/{v_id}"
+        if isinstance(vf.get("thumbnail"), str) and vf["thumbnail"].startswith("/media-vault/"):
+            res_item["thumbnail"] = vf["thumbnail"]
+        repointed += 1
+    return repointed == len(results) and repointed > 0
 
 
 def _worker_process(job_id: str, req: ProcessRequest):
@@ -2234,6 +2212,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
     job_output_dir = os.path.join(OUTPUT_DIR, job_id)
     os.makedirs(job_output_dir, exist_ok=True)
+    vault_saved = False
 
     url = req.url.strip()
     platform = detect_platform(url)
@@ -2245,7 +2224,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
     # A full video that changes aspect ratio definitely needs FFmpeg re-encoding;
     # park the download counter at 70 so the bar does not sit at 100 while ffmpeg works.
     needs_conversion = action == "type_yt_video" and req.aspect_ratio != "original"
-    is_audio_mp3 = action in ("type_yt_mp3", "type_tt_mp3", "mp3")
+    is_audio_mp3 = action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "mp3")
     is_video_dl = action in (
         "type_yt_video", "type_yt_short",
         "type_ig_reels", "ig_reels",
@@ -2264,7 +2243,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
     try:
         jobs[job_id]["status"] = "processing"
 
-        if action in ("type_yt_ai_clip", "type_ig_ai_clip", "ai_clip"):
+        if action in ("type_yt_ai_clip", "ai_clip"):
             jobs[job_id]["stage"] = "downloading"
             jobs[job_id]["logs"].append("Downloading source video...")
 
@@ -2290,6 +2269,16 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = f"Transcribing audio with {transcribe_provider_label()}..."
+                elif stage == "transcribing_gemini":
+                    _set_progress(40.0)
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Transcribing audio with Gemini AI..."
+                elif stage == "transcribing_elevenlabs":
+                    _set_progress(40.0)
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Transcribing audio with ElevenLabs Scribe..."
                 elif stage == "transcribing_local":
                     _set_progress(40.0)
                     jobs[job_id]["download_speed"] = ""
@@ -2305,19 +2294,40 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Analyzing viral potential and clip moments..."
+                elif stage == "fetching_sections":
+                    _set_progress(66.0)
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Preparing partial section downloads..."
+                elif stage.startswith("fetching_sections_"):
+                    parts = stage.split("_")
+                    if len(parts) >= 4 and parts[2].isdigit() and parts[3].isdigit():
+                        done_s = int(parts[2])
+                        tot_s = int(parts[3])
+                        pct = 66.0 + (done_s / max(tot_s, 1)) * 6.0
+                        _set_progress(round(pct, 1))
+                        active_s = min(done_s + 1, max(tot_s, 1))
+                        jobs[job_id]["stage_detail"] = (
+                            f"Downloaded {done_s}/{tot_s} clip sections"
+                            if done_s >= tot_s and tot_s > 0
+                            else f"Downloading clip section {active_s}/{tot_s} ({done_s}/{tot_s} ready)..."
+                        )
+                    jobs[job_id]["stage"] = "fetching_sections"
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
                 elif stage.startswith("rendering_"):
                     parts = stage.split("_")
                     if len(parts) >= 3 and parts[1].isdigit() and parts[2].isdigit():
                         done_c = int(parts[1])
                         tot_c = int(parts[2])
-                        pct = 68.0 + (done_c / max(tot_c, 1)) * 27.0
+                        pct = 72.0 + (done_c / max(tot_c, 1)) * 23.0
                         _set_progress(round(pct, 1))
                         jobs[job_id]["stage_detail"] = f"Rendering clip {done_c}/{tot_c}"
                     jobs[job_id]["stage"] = "rendering"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                 elif stage in ("clipping", "rendering"):
-                    _set_progress(70.0)
+                    _set_progress(72.0)
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     ratio_label = req.aspect_ratio or "9:16"
@@ -2345,33 +2355,59 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 out_dir=job_output_dir,
                 progress_hook=progress_hook,
                 cancel_event=cancel_event,
+                fast_mode=req.fast_mode,
+                zero_api=True if (req.zero_api or llm_provider() == "local") else None,
+                focus_prompt=req.focus_prompt,
+                compile_mode=req.compile_mode,
+                hook_5s=False,
+                framing_mode=req.framing_mode,
+                burn_captions=req.burn_captions,
+                clip_duration_mode=req.clip_duration_mode,
+                min_clip_sec=req.min_clip_sec,
+                max_clip_sec=req.max_clip_sec,
             )
 
             if jobs.get(job_id, {}).get("cancelled"):
                 return
 
             shorts_list = result.get("shorts", [])
+            result_scoring_mode = result.get("scoring_mode") if isinstance(result, dict) else None
             cleaned_shorts = []
             for s in shorts_list:
                 clip_path = s.get("clip_url")
                 if clip_path and os.path.exists(clip_path):
                     filename = os.path.basename(clip_path)
                     web_url = f"/output/{job_id}/{filename}"
-                    score = s.get("score", 0)
-                    caption = clean_caption(str(s.get("caption") or s.get("title") or ""))
-                    cleaned_shorts.append({
+                    is_zero_api_clip = (
+                        s.get("clip_mode") == "zero_api"
+                        or (result_scoring_mode == "local" and s.get("score") is None)
+                    )
+                    if is_zero_api_clip:
+                        clip_title = ""
+                        clip_caption = ""
+                        clip_score = None
+                    else:
+                        clip_title = s.get("title") or "Highlight"
+                        clip_score = s.get("score", 0)
+                        clip_caption = clean_caption(str(s.get("caption") or clip_title))
+                    rec = {
                         "type": "video",
-                        "title": s.get("title", "Highlight"),
+                        "title": clip_title,
                         "start_time": s.get("start_time"),
                         "end_time": s.get("end_time"),
-                        "score": score,
-                        "caption": caption,
+                        "score": clip_score,
+                        "caption": clip_caption,
                         "url": web_url,
                         "filename": filename,
                         "download_url": f"/api/download-file/{job_id}/{filename}",
-                    })
+                    }
+                    if is_zero_api_clip:
+                        rec["clip_mode"] = "zero_api"
+                        rec["signal_tags"] = list(s.get("signal_tags") or [])
+                    cleaned_shorts.append(rec)
 
             jobs[job_id]["results"] = cleaned_shorts
+            jobs[job_id]["scoring_mode"] = result_scoring_mode
             jobs[job_id]["stage"] = "saving"
             jobs[job_id]["progress"] = 96.0
 
@@ -2387,16 +2423,35 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 for s in shorts_list:
                     clip_path = s.get("clip_url")
                     if clip_path and os.path.exists(clip_path):
-                        files_for_proj.append({
+                        is_zero_api_clip = (
+                            s.get("clip_mode") == "zero_api"
+                            or (result_scoring_mode == "local" and s.get("score") is None)
+                        )
+                        if is_zero_api_clip:
+                            item_title = ""
+                            item_caption = ""
+                            item_score = None
+                        else:
+                            item_title = s.get("title") or "Highlight"
+                            item_score = s.get("score", 0)
+                            item_caption = clean_caption(str(s.get("caption") or item_title))
+                        proj_item = {
                             "file_path": clip_path,
-                            "title": s.get("title", "Highlight"),
+                            "title": item_title,
                             "type": "video",
-                            "score": s.get("score", 0),
-                            "caption": clean_caption(str(s.get("caption") or s.get("title") or "")),
+                            "score": item_score,
+                            "caption": item_caption,
                             "start_time": s.get("start_time"),
                             "end_time": s.get("end_time"),
                             "aspect_ratio": req.aspect_ratio,
-                        })
+                            "burned_captions": bool(req.burn_captions),
+                            "hook_5s": bool(s.get("hook_5s")),
+                            "cue_spans": s.get("cue_spans"),
+                        }
+                        if is_zero_api_clip:
+                            proj_item["clip_mode"] = "zero_api"
+                            proj_item["signal_tags"] = list(s.get("signal_tags") or [])
+                        files_for_proj.append(proj_item)
 
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
@@ -2409,10 +2464,17 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     transcribe_provider=result.get("transcribe_provider") if isinstance(result, dict) else None,
                     aspect_ratio=req.aspect_ratio,
                     transcript=result.get("transcript") if isinstance(result, dict) else None,
+                    scoring_mode=result.get("scoring_mode") if isinstance(result, dict) else None,
+                    download_mode=result.get("download_mode") if isinstance(result, dict) else None,
+                    framing_mode=req.framing_mode,
+                    hook_5s=False,
+                    burn_captions=bool(req.burn_captions),
                 )
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
             except Exception as v_err:
                 print(f"[Vault AI Clips Error] {v_err}", flush=True)
@@ -2426,53 +2488,38 @@ def _worker_process(job_id: str, req: ProcessRequest):
         elif action in ("type_yt_video", "type_yt_short"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
-            req_fps = req.fps or "auto"
             jobs[job_id]["stage"] = "downloading"
-            fps_log = f" ({req_fps} FPS)" if req_fps in ("60", "30") else ""
-            jobs[job_id]["logs"].append(f"Downloading YouTube video ({req.quality}p{fps_log})...")
+            jobs[job_id]["logs"].append(f"Downloading YouTube video ({req.quality}p)...")
 
             file_path = download_youtube_video(
                 url,
                 job_output_dir,
                 req.quality,
                 progress_hook=progress_hook,
-                fps=req_fps,
             )
             if jobs.get(job_id, {}).get("cancelled"):
                 return
 
-            actual_reencode, probed_fps, eff_fps = _evaluate_video_reencode(
+            actual_reencode, _, _ = _evaluate_video_reencode(
                 file_path,
                 ratio=req.aspect_ratio,
-                fps=req_fps,
             )
             if actual_reencode:
                 jobs[job_id]["stage"] = "rendering"
-                fps_label = eff_fps or (f"{int(round(probed_fps))}" if probed_fps else "auto")
-                jobs[job_id]["stage_detail"] = f"Re-encoding to {req.aspect_ratio} ({fps_label} FPS)"
+                jobs[job_id]["stage_detail"] = f"Converting to {req.aspect_ratio} aspect ratio"
                 jobs[job_id]["progress"] = 70.0
                 jobs[job_id]["download_speed"] = ""
                 jobs[job_id]["download_eta"] = ""
-                jobs[job_id]["logs"].append(f"Converting video to {req.aspect_ratio} aspect ratio ({fps_label} FPS)...")
+                jobs[job_id]["logs"].append(f"Converting video to {req.aspect_ratio} aspect ratio...")
                 try:
                     file_path = format_video_target(
                         file_path,
                         ratio=req.aspect_ratio,
-                        fps=req_fps,
                         cancel_event=cancel_event,
                     )
                 except Exception as fmt_err:
                     print(f"[Format Video Error] {fmt_err}", flush=True)
                     jobs[job_id]["logs"].append(f"Format conversion warning: {fmt_err}")
-            elif req_fps == "60":
-                if probed_fps is not None and probed_fps >= 55.0:
-                    jobs[job_id]["logs"].append(
-                        f"Downloaded native {int(round(probed_fps))} FPS stream directly (lossless, no re-encoding needed)."
-                    )
-                elif probed_fps is not None:
-                    jobs[job_id]["logs"].append(
-                        f"Source video is {int(round(probed_fps))} FPS (no native 60 FPS stream); keeping lossless original."
-                    )
 
             filename = os.path.basename(file_path)
 
@@ -2494,6 +2541,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     action=action,
                     platform="youtube",
                     source_title=filename,
+                    source_url=url,
                     files_to_save=[{
                         "file_path": file_path,
                         "title": filename,
@@ -2507,6 +2555,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
@@ -2546,11 +2596,14 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     action=action,
                     platform="instagram",
                     source_title=filename,
+                    source_url=url,
                     files_to_save=[{"file_path": file_path, "title": filename, "type": "video"}],
                 )
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
@@ -2590,11 +2643,14 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     action=action,
                     platform="tiktok",
                     source_title=filename,
+                    source_url=url,
                     files_to_save=[{"file_path": file_path, "title": filename, "type": "video"}],
                 )
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
@@ -2605,7 +2661,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 jobs[job_id]["stage"] = "done"
                 jobs[job_id]["progress"] = 100.0
 
-        elif action in ("type_yt_mp3", "type_tt_mp3", "mp3"):
+        elif action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "mp3"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
             jobs[job_id]["stage"] = "downloading"
@@ -2671,6 +2727,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(f"Saved to Workspace ({ws_name}).")
             except Exception as v_err:
                 print(f"[Vault Error] {v_err}", flush=True)
@@ -2810,6 +2868,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 if saved_proj:
                     jobs[job_id]["project_id"] = saved_proj.get("project_id")
                     jobs[job_id]["workspace_name"] = saved_proj.get("workspace_name")
+                    if _repoint_results_to_vault(job_id, saved_proj):
+                        vault_saved = True
                 jobs[job_id]["logs"].append(
                     f"Saved to Trim Workspace: {ws_name} ({len(files_to_save)} clip(s))."
                 )
@@ -2844,19 +2904,26 @@ def _worker_process(job_id: str, req: ProcessRequest):
         # The worker owns cleanup: deleting the folder from the cancel endpoint
         # pulled the rug out from under yt-dlp/ffmpeg still writing into it.
         job_finished.add(job_id)
-        if _cancelled():
+        final_status = (jobs.get(job_id) or {}).get("status")
+        if _cancelled() or final_status == "failed" or vault_saved:
             _cleanup_job_output(job_id)
         else:
             try:
                 _save_job(job_id)
             except OSError as e:
                 logger.warning(f"Could not save job {job_id}: {e}")
+        try:
+            prune_video_cache()
+        except Exception:
+            pass
 
 
 def _missing_ai_clip_api_keys() -> Optional[str]:
     """Return a clear message if required AI Short Clips API keys are missing before starting download."""
     missing: List[str] = []
     active_llm = llm_provider()
+    if active_llm == "local":
+        return None
     if active_llm == "gemini":
         if not os.getenv("GEMINI_API_KEY", "").strip():
             missing.append("Gemini")
@@ -2865,7 +2932,9 @@ def _missing_ai_clip_api_keys() -> Optional[str]:
             missing.append("OpenAI")
 
     active_transcribe = transcribe_provider()
-    if active_transcribe == "groq":
+    if active_transcribe in ("auto", "youtube", "whisper"):
+        pass
+    elif active_transcribe == "groq":
         if not os.getenv("GROQ_API_KEY", "").strip() and "Groq" not in missing:
             missing.append("Groq")
     elif active_transcribe == "gemini":
@@ -2892,14 +2961,46 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
     if problem:
         raise HTTPException(status_code=400, detail=problem)
     req = _enforce_youtube_short_policy(req)
-
-    if req.action in ("type_yt_ai_clip", "type_ig_ai_clip", "ai_clip"):
+    _enforce_ai_clip_platform_policy(req)
+    if req.action in ("type_yt_ai_clip", "ai_clip") and not req.zero_api:
         missing_key_msg = _missing_ai_clip_api_keys()
         if missing_key_msg:
             raise HTTPException(
                 status_code=400,
                 detail=missing_key_msg,
                 headers={"X-Luna-Error-Code": "MISSING_API_KEYS"},
+            )
+
+    # Strict pre-generation check: custom clip counts > 10 (11-15) require a video strictly longer than 30 minutes
+    if req.action in ("type_yt_ai_clip", "ai_clip") and req.num_clips > 10:
+        from .clipper.downloader import (
+            _extract_youtube_video_id,
+            _load_download_info_sidecar,
+            probe_youtube_metadata,
+            shared_video_cache_dir,
+        )
+        from .clipper.pipeline import validate_clip_count_for_duration
+
+        pre_dur: Optional[float] = None
+        vid = _extract_youtube_video_id(req.url)
+        if vid:
+            cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid)
+            if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
+                pre_dur = float(cached_meta["duration"])
+        if pre_dur is None:
+            try:
+                probed = await asyncio.to_thread(probe_youtube_metadata, req.url)
+                if probed and float(probed.get("duration") or 0.0) > 0.0:
+                    pre_dur = float(probed["duration"])
+            except Exception as probe_err:
+                print(f"[api/process] custom clip duration pre-check fallback to worker ({probe_err})", flush=True)
+        try:
+            validate_clip_count_for_duration(req.num_clips, pre_dur)
+        except ValueError as dur_err:
+            raise HTTPException(
+                status_code=400,
+                detail=str(dur_err),
+                headers={"X-Luna-Error-Code": "DURATION_TOO_SHORT_FOR_CUSTOM_CLIPS"},
             )
 
     # Validate trim input before accepting the job: a bad timestamp used to become
@@ -2980,6 +3081,47 @@ async def api_retry(job_id: str, background_tasks: BackgroundTasks):
     if problem:
         raise HTTPException(status_code=400, detail=problem)
     req = _enforce_youtube_short_policy(req)
+    _enforce_ai_clip_platform_policy(req)
+    if req.action in ("type_yt_ai_clip", "ai_clip") and not req.zero_api:
+        missing_key_msg = _missing_ai_clip_api_keys()
+        if missing_key_msg:
+            raise HTTPException(
+                status_code=400,
+                detail=missing_key_msg,
+                headers={"X-Luna-Error-Code": "MISSING_API_KEYS"},
+            )
+
+    # Strict pre-generation check: custom clip counts > 10 (11-15) require a video strictly longer than 30 minutes
+    if req.action in ("type_yt_ai_clip", "ai_clip") and req.num_clips > 10:
+        from .clipper.downloader import (
+            _extract_youtube_video_id,
+            _load_download_info_sidecar,
+            probe_youtube_metadata,
+            shared_video_cache_dir,
+        )
+        from .clipper.pipeline import validate_clip_count_for_duration
+
+        pre_dur: Optional[float] = None
+        vid = _extract_youtube_video_id(req.url)
+        if vid:
+            cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid)
+            if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
+                pre_dur = float(cached_meta["duration"])
+        if pre_dur is None:
+            try:
+                probed = await asyncio.to_thread(probe_youtube_metadata, req.url)
+                if probed and float(probed.get("duration") or 0.0) > 0.0:
+                    pre_dur = float(probed["duration"])
+            except Exception as probe_err:
+                print(f"[api/process] custom clip duration pre-check fallback to worker ({probe_err})", flush=True)
+        try:
+            validate_clip_count_for_duration(req.num_clips, pre_dur)
+        except ValueError as dur_err:
+            raise HTTPException(
+                status_code=400,
+                detail=str(dur_err),
+                headers={"X-Luna-Error-Code": "DURATION_TOO_SHORT_FOR_CUSTOM_CLIPS"},
+            )
 
     jobs[job_id].update(
         quality=req.quality,
@@ -3002,10 +3144,33 @@ async def api_status(job_id: str):
     return {**copy.deepcopy(job), "retryable": _retryable(job_id)}
 
 
+def _resolve_job_result_file(job_id: str, filename: str) -> Optional[str]:
+    """Resolve a result file from output/<job_id>/ or its saved Media Vault copy."""
+    try:
+        out_path = _safe_output_file(job_id, filename)
+        if os.path.isfile(out_path):
+            return out_path
+    except HTTPException:
+        pass
+    job = jobs.get(job_id) or {}
+    vault_root = get_storage_root()
+    for item in job.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("filename") != filename:
+            continue
+        vpath = item.get("vault_file_path")
+        if vpath and os.path.isfile(vpath) and _path_is_inside(vpath, [vault_root]):
+            return vpath
+    return None
+
+
 @app.get("/api/download-file/{job_id}/{filename}")
 async def api_download_file(job_id: str, filename: str):
-    file_path = _safe_output_file(job_id, filename)
-    if not os.path.exists(file_path):
+    file_path = _resolve_job_result_file(job_id, filename)
+    if not file_path:
+        # Validate path safety so bad inputs still raise 400 instead of 404
+        _safe_output_file(job_id, filename)
         raise HTTPException(status_code=404, detail="File not found")
 
     # FileResponse already builds an RFC 5987 filename; the manual header we used to
@@ -3013,6 +3178,44 @@ async def api_download_file(job_id: str, filename: str):
     return FileResponse(
         file_path,
         filename=filename,
+        media_type="application/octet-stream",
+    )
+
+
+@app.get("/api/vault/download/{item_id}")
+async def api_vault_download_file(item_id: str):
+    vault_root = get_storage_root()
+    target_path: Optional[str] = None
+    target_name: Optional[str] = None
+
+    # Fast O(1) lookup across recent in-memory job results first
+    for job in list(jobs.values()):
+        for item in job.get("results") or []:
+            if isinstance(item, dict) and item.get("vault_item_id") == item_id:
+                cand = item.get("vault_file_path")
+                if cand and os.path.isfile(cand) and _path_is_inside(cand, [vault_root]):
+                    target_path = cand
+                    target_name = item.get("filename") or os.path.basename(cand)
+                    break
+        if target_path:
+            break
+
+    if not target_path:
+        vault_items = await asyncio.to_thread(list_vault_items)
+        for v_item in vault_items:
+            if v_item.get("id") == item_id:
+                cand = v_item.get("file_path")
+                if cand and os.path.isfile(cand) and _path_is_inside(cand, [vault_root]):
+                    target_path = cand
+                    target_name = v_item.get("filename") or os.path.basename(cand)
+                break
+
+    if not target_path or not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail="Vault file not found")
+
+    return FileResponse(
+        target_path,
+        filename=target_name or os.path.basename(target_path),
         media_type="application/octet-stream",
     )
 
@@ -3030,13 +3233,11 @@ async def api_download_zip(job_id: str, background_tasks: BackgroundTasks):
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
         for item in jobs[job_id].get("results", []):
             fname = item.get("filename")
-            if fname:
-                try:
-                    file_full = _safe_output_file(job_id, fname)
-                except HTTPException:
-                    continue
-                if os.path.exists(file_full):
-                    zipf.write(file_full, arcname=fname)
+            if not fname:
+                continue
+            file_full = _resolve_job_result_file(job_id, fname)
+            if file_full and os.path.isfile(file_full):
+                zipf.write(file_full, arcname=fname)
 
     # Temporary file, removed after the response is sent instead of piling up in output/.
     background_tasks.add_task(os.remove, zip_path)
@@ -3450,12 +3651,12 @@ async def api_save_settings(req: SettingsUpdateRequest):
     # Blank means automatic, see llm_provider() in the clipper config.
     if req.llm_provider is not None:
         value = req.llm_provider.strip().lower()
-        if value not in ("", "openai", "gemini"):
+        if value not in ("", "openai", "gemini", "local"):
             raise HTTPException(status_code=400, detail="Unknown clip analysis provider")
         updates["LLM_PROVIDER"] = value
     if req.transcribe_provider is not None:
         value = req.transcribe_provider.strip().lower()
-        if value not in ("groq", "gemini", "elevenlabs", "whisper"):
+        if value not in ("auto", "youtube", "groq", "gemini", "elevenlabs", "whisper"):
             raise HTTPException(status_code=400, detail="Unknown transcription provider")
         updates["LOCAL_TRANSCRIBE_PROVIDER"] = value
     if req.clip_language is not None:
@@ -4033,6 +4234,8 @@ async def api_studio_start_job(project_id: str, clip_id: str, request: Request):
         body = {}
     if not isinstance(body, dict):
         body = {}
+    if not await asyncio.to_thread(studio_service.find_studio_project, project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
     mode = str(body.get("mode") or "download").strip().lower()
     payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
     return studio_service.start_studio_render_job(project_id, clip_id, mode, payload)
@@ -4147,9 +4350,72 @@ async def api_studio_extract_audio(project_id: str, clip_id: str, request: Reque
     return FileResponse(out_path, media_type="audio/mpeg", filename=download_name)
 
 
-# Old job folders are temporary: the vault keeps its own copy of every saved file.
+@app.post("/api/studio/{project_id}/preview-frame/{clip_id}")
+async def api_studio_preview_frame(project_id: str, clip_id: str, request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    jpeg_bytes, err = await asyncio.to_thread(
+        studio_service.render_studio_preview_frame, project_id, clip_id, payload
+    )
+    if err or not jpeg_bytes:
+        code = 404 if err in ("Project not found", "Clip not found") else 500
+        raise HTTPException(status_code=code, detail=err or "Preview frame render failed")
+    return Response(content=jpeg_bytes, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/studio/{project_id}/translate/{clip_id}")
+async def api_studio_translate_cues(project_id: str, clip_id: str, request: Request):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    target_lang = str(payload.get("targetLang") or payload.get("target_lang") or "id").strip().lower()
+    cues = payload.get("cues") if isinstance(payload.get("cues"), list) else []
+    res_data, err = await asyncio.to_thread(
+        studio_service.translate_studio_cues, project_id, clip_id, target_lang, cues
+    )
+    if err or res_data is None:
+        code = 404 if err in ("Project not found", "Clip not found") else 400
+        raise HTTPException(status_code=code, detail=err or "Translation failed")
+    return res_data
+
+
+@app.post("/api/studio/{project_id}/export-batch/{clip_id}")
+async def api_studio_export_batch(project_id: str, clip_id: str, request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    ratios = body.get("ratios") if isinstance(body.get("ratios"), list) else ["9:16"]
+    edit_payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
+    res_data = await asyncio.to_thread(
+        studio_service.export_studio_batch, project_id, clip_id, edit_payload, ratios
+    )
+    if not isinstance(res_data, dict):
+        raise HTTPException(status_code=500, detail="Batch export failed")
+    err_msg = res_data.get("error")
+    if err_msg and not res_data.get("exports"):
+        code = 404 if err_msg in ("Project not found", "Clip not found") else 500
+        raise HTTPException(status_code=code, detail=str(err_msg))
+    return res_data
+
+
+# Old job folders are temporary crash leftovers: Media Vault owns saved files, so default TTL is 24h.
 try:
-    cleanup_expired_jobs(int(os.getenv("LUNA_JOB_RETENTION_DAYS", "30")))
+    _env_days = os.getenv("LUNA_JOB_RETENTION_DAYS", "").strip()
+    if _env_days:
+        cleanup_expired_jobs(max_age_days=int(_env_days))
+    else:
+        cleanup_expired_jobs(max_age_hours=float(os.getenv("LUNA_JOB_RETENTION_HOURS", "24")))
+    prune_video_cache()
 except Exception as _cleanup_err:  # pragma: no cover - best effort at startup
-    logger.warning(f"Could not clean old job folders: {_cleanup_err}")
+    logger.warning(f"Could not clean old job folders or source cache: {_cleanup_err}")
 

@@ -343,6 +343,11 @@ class TestFrontendVaultUI(unittest.TestCase):
         self.assertIn('id="drawer-quality-pill"', html)
         self.assertIn("var selectedQuality = '1080';", html)
         self.assertIn('<span id="currentQualityLabel">1080p FHD</span>', html)
+        self.assertNotIn('data-quality="480"', html)
+        self.assertNotIn("480p SD", html)
+        self.assertNotIn('id="videoFpsDropdownBtn"', html)
+        self.assertNotIn('id="videoFpsMenu"', html)
+        self.assertNotIn("fetchYoutubeFpsAvailability", html)
         drawer_fn = html.split("function updateDrawer(feat)")[1].split("function closeAllDropdowns(")[0]
         ai_branch = drawer_fn.split("feat.drawer === 'ai-clip'")[1].split("feat.drawer === 'quality'")[0]
         self.assertIn("drawerQualityPill.classList.remove('hidden')", ai_branch)
@@ -636,6 +641,27 @@ class TestFrontendVaultUI(unittest.TestCase):
         dropdown_slice = html[html.index('id="wsDropdownMenu"'):html.index('id="wsDropdownList"')]
         self.assertNotIn("1c1c1f", dropdown_slice)
         self.assertIn("bg-[#171717]", dropdown_slice)
+
+    def test_ai_clipper_hides_platform_dropdown_and_reels_matches_tiktok(self):
+        """AI Clipper removes the platform dropdown and Reels mirrors TikTok with Video MP4 + Audio MP3."""
+        html = self.source
+        self.assertIn('id="platformSelectorWrap"', html)
+        self.assertNotIn("type_ig_ai_clip", html)
+        css = self.client.get("/assets/ui/luna.css").text
+        self.assertIn('html[data-init-clipper="1"] #platformSelectorWrap', css)
+        sync_block = html.split("function syncHeroModeUI()")[1].split("const mainUrlInput")[0]
+        self.assertIn("platformSelectorWrap", sync_block)
+        self.assertIn("platWrap.classList.toggle('hidden', isClipper)", sync_block)
+
+        ig_block = html.split("instagram: [")[1].split("tiktok: [")[0]
+        self.assertIn("type_ig_reels", ig_block)
+        self.assertIn("Video MP4", ig_block)
+        self.assertIn("type_ig_mp3", ig_block)
+        self.assertIn("Audio MP3", ig_block)
+
+        ig_guide = html.split('id="tab-wf-instagram"')[1].split('id="tab-wf-tiktok"')[0]
+        self.assertIn("Video MP4", ig_guide)
+        self.assertIn("Audio MP3", ig_guide)
 
 
 if __name__ == "__main__":
