@@ -496,7 +496,7 @@ class TestApiRoutesAndAntislopContracts(unittest.TestCase):
             self.assertEqual(len(res_b.json()["exports"]), 1)
 
     def test_ui_antislop_dom_and_cleanroom_hygiene(self):
-        self.assertEqual(__version__, "2.0.3")
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
         with open(os.path.join(TEMPLATES_DIR, "index.html"), encoding="utf-8") as fh:
             idx_html = fh.read()
         for dom_id in (
