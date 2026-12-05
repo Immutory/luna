@@ -34,10 +34,26 @@
       var r = '';
       if (h.indexOf('#vault-project/') === 0) r = 'workspace';
       else if (h === '#vault') r = 'vault';
-      else if (h === '#settings') r = 'settings';
+      else if (h === '#settings') document.documentElement.setAttribute('data-init-settings', '1');
       else if (h === '#guide' || h.indexOf('#guide/') === 0) r = 'guide';
       else if (h === '#clipper') document.documentElement.setAttribute('data-init-clipper', '1');
       if (r) document.documentElement.setAttribute('data-init-route', r);
+    })();
+    (function () {
+      var navLayout = 'side';
+      try {
+        var savedLayout = window.localStorage.getItem('luna_nav_layout');
+        if (savedLayout === 'side' || savedLayout === 'top') navLayout = savedLayout;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-nav-layout', navLayout);
+    })();
+    (function () {
+      var uiTheme = 'dark';
+      try {
+        var savedTheme = window.localStorage.getItem('luna_ui_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') uiTheme = savedTheme;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-theme', uiTheme);
     })();
     (function () {
       var TARGET_BASE_WIDTH = 1150; // Matches 125% Chrome scale baseline (~1150px CSS viewport)
@@ -74,7 +90,137 @@
     <div data-us-project="N9XzvQXu7fA5SY2ewADJ" data-us-dpi="1" data-us-fps="35" data-us-scale="1" data-us-production="true" data-us-disablemouse="true" data-us-disablemobile="true" style="display: none;"></div>
   </div>
 
-  <div class="noise-overlay"></div>
+  <!-- Mobile Sidebar Trigger (Side layout < 768px only) -->
+  <button type="button" id="lunaMobileMenuTrigger" class="luna-mobile-sb-trigger" onclick="openLunaSidebar()" aria-label="Open sidebar">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+      <path d="M9 3v18"></path>
+    </svg>
+  </button>
+
+  <!-- Sidebar Overlay Scrim & Unified Collapsible Sidebar (Side layout mode) -->
+  <div id="lunaSidebarScrim" class="luna-sb-scrim" onclick="closeLunaSidebar()"></div>
+
+  <aside id="lunaSidebar" class="luna-sidebar" aria-label="Sidebar navigation">
+    <div class="luna-sb-brand-row">
+      <button type="button" id="sbBrandToggleBtn" class="luna-sb-brand-btn" onclick="handleLunaSidebarBrandClick()" aria-label="Open sidebar" aria-expanded="false">
+        <span class="luna-sb-icon-slot">
+          <span class="luna-sb-logo-wrap">
+            <img src="/assets/logo-app.png" alt="Luna" class="luna-sb-logo-img" />
+          </span>
+          <span class="luna-sb-panel-swap" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+              <path d="M9 3v18"></path>
+            </svg>
+          </span>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span class="luna-sb-brand-title">Luna</span>
+        </span>
+        <span class="luna-sb-pill-tip" aria-hidden="true">Open sidebar</span>
+      </button>
+
+      <button type="button" id="sbCloseBtn" class="luna-sb-close-btn" onclick="closeLunaSidebar()" aria-label="Close sidebar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+          <path d="M9 3v18"></path>
+        </svg>
+        <span class="luna-sb-pill-tip" aria-hidden="true">Close sidebar</span>
+      </button>
+    </div>
+
+    <div class="luna-sb-divider"></div>
+
+    <nav class="luna-sb-nav-group" aria-label="Primary sections">
+      <button type="button" id="sbNavCreate" class="luna-sb-nav-row is-active" data-sb-nav="create" onclick="selectCreateFromSidebar()" data-tooltip="Create" aria-label="Create">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14"></path>
+            <path d="M5 12h14"></path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Create</span>
+        </span>
+        <span id="sbDotCreate" class="tab-active-dot luna-sb-dot hidden" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" id="sbNavVault" class="luna-sb-nav-row" data-sb-nav="vault" onclick="selectNavFromSidebar('vault')" data-tooltip="Workspace" aria-label="Workspace">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Workspace</span>
+        </span>
+      </button>
+    </nav>
+
+    <div id="lunaSbMiddle" class="luna-sb-middle" onclick="handleLunaSidebarMiddleClick()">
+      <div class="luna-sb-middle-inner">
+        <div class="luna-sb-section-label">Workspaces</div>
+        <div id="sbWorkspacesList" class="luna-sb-project-list"></div>
+      </div>
+    </div>
+
+    <div class="luna-sb-footer">
+      <button type="button" id="sbNavGuide" class="luna-sb-nav-row" data-sb-nav="guide" onclick="selectNavFromSidebar('guide')" data-tooltip="Guide" aria-label="Guide">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 7v14"></path>
+            <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Guide</span>
+        </span>
+      </button>
+
+      <button type="button" id="sbNavSettings" class="luna-sb-nav-row" data-sb-nav="settings" onclick="selectNavFromSidebar('settings')" data-tooltip="Settings" aria-label="Settings">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Settings</span>
+        </span>
+      </button>
+
+      <div class="luna-sb-nav-row luna-sb-theme-row" id="sbThemeRow" data-tooltip="Theme: Dark">
+        <button type="button" id="sbThemeIconBtn" class="luna-sb-icon-slot luna-sb-theme-icon-btn" onclick="handleLunaThemePreviewClick('toggle')" aria-label="Theme preview (Dark mode)">
+          <svg class="luna-sb-theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg class="luna-sb-theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+
+        <div class="luna-sb-label-clip luna-sb-theme-clip">
+          <span class="luna-sb-theme-label">Theme</span>
+          <div class="luna-sb-theme-seg" role="group" aria-label="Theme preview">
+            <span class="luna-sb-theme-thumb" aria-hidden="true"></span>
+            <button type="button" id="sbThemeDarkBtn" class="luna-sb-theme-btn is-active" onclick="handleLunaThemePreviewClick('dark')" aria-pressed="true">Dark</button>
+            <button type="button" id="sbThemeLightBtn" class="luna-sb-theme-btn" onclick="handleLunaThemePreviewClick('light')" aria-pressed="false">Light</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="lunaRailSpaceTooltip" class="luna-sb-pill-tip luna-sb-space-tip" aria-hidden="true">Open sidebar</div>
 
   <!-- Primary navigation. -->
   <header class="pill-nav-container">
@@ -128,29 +274,31 @@
   <main class="relative z-10 flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 pt-20 sm:pt-[5.5rem] pb-20">
 
     <!-- Section 1: Hero Studio -->
-    <section id="section-studio" class="mb-12">
+    <section id="section-studio" class="mb-12 is-hero-centered">
 
-      <!-- Hero Brand Anchor -->
-      <div class="relative z-10 text-center mb-8 sm:mb-9 flex flex-col items-center select-none pt-2 sm:pt-4">
-        <div class="relative mb-3 flex items-center justify-center">
-          <img src="/assets/logo-app.png" alt="Luna"
-            class="w-16 h-16 sm:w-20 sm:h-20 object-contain select-none" />
+      <!-- Time-Aware Rolling Greeting Header -->
+      <div id="heroGreetingWrap" class="luna-hero-greeting-wrap select-none">
+        <h1 id="heroGreetingTitle" class="luna-hero-greeting">Ready when you are.</h1>
+      </div>
+
+      <!-- Mode Switch Above Input (Side Navigation Layout) -->
+      <div id="heroModeTabsWrap" class="luna-hero-mode-tabs-wrap">
+        <div id="heroModeTabs" class="luna-hero-mode-tabs" role="tablist" aria-label="Workflow mode">
+          <span class="luna-hero-mode-thumb" aria-hidden="true"></span>
+          <button type="button" role="tab" aria-selected="true" id="heroModeTabStudio" class="luna-hero-mode-btn is-active" onclick="switchMainTab('studio')">
+            <span>Studio</span>
+            <span id="heroTabDotStudio" class="tab-active-dot hidden" aria-hidden="true"></span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" id="heroModeTabClipper" class="luna-hero-mode-btn" onclick="switchMainTab('clipper')">
+            <span>AI Clipper</span>
+            <span id="heroTabDotClipper" class="tab-active-dot hidden" aria-hidden="true"></span>
+          </button>
         </div>
-        <h1
-          class="font-sans font-bold text-3xl sm:text-4xl text-white tracking-tight leading-tight mt-1 mb-2 select-none"
-          style="color: #ffffff;">
-          Luna
-        </h1>
-        <p id="heroSubtitleText"
-          class="font-sans text-[12.5px] sm:text-[13.5px] md:text-[14px] text-zinc-400 font-normal leading-relaxed tracking-normal max-w-xl mx-auto select-none mt-1.5"
-          style="color: rgba(212, 212, 216, 0.85);">
-          Local-first video downloader and trimmer<br>for YouTube, Reels, and TikTok.
-        </p>
       </div>
 
       <!-- Link input bar with integrated platform selector -->
-      <div class="max-w-2xl mx-auto mb-2.5 relative z-40">
-        <div id="heroInputCapsule" class="hero-capsule rounded-full min-h-[42px] sm:min-h-[48px] pl-4 pr-1.5 py-1.5 sm:pl-[18px] sm:pr-2 sm:py-2 flex items-center gap-2.5 sm:gap-3 transition-all">
+      <div class="max-w-2xl mx-auto mb-2.5 w-full relative z-40">
+        <div id="heroInputCapsule" class="hero-capsule rounded-full min-h-[42px] sm:min-h-[48px] pl-4 pr-1.5 py-1.5 sm:pl-[18px] sm:pr-2 sm:py-2 flex items-center gap-2.5 sm:gap-3">
           <i data-lucide="link-2" class="w-4 h-4 text-zinc-400 flex-shrink-0 ml-0.5"></i>
           <input type="text" id="mainUrlInput" placeholder="Paste a YouTube link" autocomplete="off"
             class="w-full h-7 sm:h-[30px] bg-transparent text-white placeholder-zinc-500 text-xs sm:text-[14px] font-sans focus:outline-none" />
@@ -158,7 +306,7 @@
           <!-- Integrated Platform Selector Dropdown (Rounded Pill) -->
           <div id="platformSelectorWrap" class="relative flex-shrink-0">
             <button type="button" id="platformDropdownBtn" aria-expanded="false" onclick="togglePlatformDropdown(event)"
-              class="h-7 sm:h-[30px] px-2.5 sm:px-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-[11px] sm:text-[12px] font-sans font-medium text-white flex items-center gap-1.5 cursor-pointer transition shadow-[0_2px_8px_rgba(0,0,0,0.3)]">
+              class="h-7 sm:h-[30px] px-2.5 sm:px-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-[11px] sm:text-[12px] font-sans font-medium text-white flex items-center gap-1.5 cursor-pointer transition-colors duration-150 shadow-[0_2px_8px_rgba(0,0,0,0.3)]">
               <img id="currentPlatformIcon" src="/assets/youtube-logo.svg?v=3" alt="Platform"
                 class="w-3 h-3 sm:w-3.5 sm:h-3.5 object-contain flex-shrink-0" />
               <span id="currentPlatformLabel" class="inline">YouTube</span>
@@ -573,8 +721,6 @@
     <script>
       if (document.documentElement.getAttribute('data-init-clipper') === '1') {
         (function () {
-          var sub = document.getElementById('heroSubtitleText');
-          if (sub) sub.innerHTML = 'Turn long YouTube videos into viral 9:16 short clips<br>with smart framing and karaoke captions.';
           var cap = document.getElementById('heroInputCapsule');
           if (cap) {
             cap.classList.remove('pr-1.5', 'sm:pr-2');
@@ -599,6 +745,18 @@
           if (tClipper) {
             tClipper.classList.add('active');
             tClipper.setAttribute('aria-selected', 'true');
+          }
+          var hTabs = document.getElementById('heroModeTabs');
+          var hStudio = document.getElementById('heroModeTabStudio');
+          var hClipper = document.getElementById('heroModeTabClipper');
+          if (hTabs) hTabs.classList.add('is-clipper');
+          if (hStudio) {
+            hStudio.classList.remove('is-active');
+            hStudio.setAttribute('aria-selected', 'false');
+          }
+          if (hClipper) {
+            hClipper.classList.add('is-active');
+            hClipper.setAttribute('aria-selected', 'true');
           }
           document.documentElement.setAttribute('data-init-clipper-ready', '1');
         })();
@@ -935,555 +1093,15 @@
 
     </section>
 
-    <!-- Section 3: Settings (Settings) -->
-    <section id="section-settings" class="mb-12 space-y-9 hidden">
-
-      <!-- Button to return to previous tab -->
-      <div>
-        <button type="button" onclick="returnFromSettings()"
-          class="luna-back-link">
-          <svg class="luna-back-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M10 4L6 8L10 12"></path>
-          </svg>
-          <span>Back</span>
-        </button>
-      </div>
-
-      <!-- Page Header -->
-      <div class="flex items-center justify-between gap-4 pb-6 border-b border-white/[0.08]">
-        <div>
-          <h1 class="font-sans text-2xl font-extrabold text-white tracking-tight">
-            Settings
-          </h1>
-          <p class="font-sans text-xs text-zinc-400 mt-0.5">
-            Configure API keys, storage, and local dependencies.
-          </p>
-        </div>
-        <button type="button" id="btnCheckUpdates" onclick="checkForLunaUpdates(this)"
-          class="h-8 px-3 rounded-lg border border-white/[0.1] bg-white/[0.02] hover:bg-white/[0.06] hover:border-white/[0.16] text-xs font-normal text-zinc-300 hover:text-white inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-60">
-          <span id="checkUpdatesIcon" class="inline-flex items-center justify-center w-3.5 h-3.5 text-zinc-400 shrink-0"><i data-lucide="arrow-down-to-line" stroke-width="1.6" class="w-3.5 h-3.5"></i></span>
-          <span id="checkUpdatesSpinner" class="hidden w-3 h-3 rounded-full border border-zinc-500 border-t-zinc-200 animate-spin shrink-0" aria-hidden="true"></span>
-          <span id="checkUpdatesLabel">Check for Updates</span>
-        </button>
-      </div>
-
-      <!-- Section: AI Providers -->
-      <div class="pb-8 border-b border-white/[0.08] flex flex-col md:flex-row gap-6 md:gap-12">
-                <div class="w-full md:w-1/3 shrink-0">
-          <h2 class="font-sans text-sm font-semibold text-white tracking-wide">AI Providers</h2>
-          <p class="font-sans text-xs text-zinc-400 leading-relaxed mt-1">
-            API key for clip analysis and transcription.
-          </p>
-        </div>
-
-                <div class="w-full md:w-2/3 space-y-5">
-          <!-- Provider selection -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <label class="font-medium text-zinc-200 text-xs" for="llmProviderTrigger">Clip analysis provider</label>
-              <div class="relative" id="llmProviderMenuWrap">
-                <input type="hidden" id="selectLlmProvider" value="">
-                <button type="button" id="llmProviderTrigger" onclick="toggleLlmProviderMenu()"
-                  aria-haspopup="listbox" aria-expanded="false" aria-controls="llmProviderMenu"
-                  class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
-                  <span id="llmProviderTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Auto</span>
-                  <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-
-                <div id="llmProviderMenu" role="listbox" aria-label="Clip analysis provider"
-                  class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
-                  <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Provider</div>
-
-                  <button type="button" role="option" data-value="" data-label="Auto" onclick="setLlmProvider('')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Auto</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="openai" data-label="OpenAI-compatible" onclick="setLlmProvider('openai')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>OpenAI-compatible</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="gemini" data-label="Gemini" onclick="setLlmProvider('gemini')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Gemini</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="local" data-label="Local (No API Key)" onclick="setLlmProvider('local')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Local (No API Key)</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <label class="font-medium text-zinc-200 text-xs" for="transcribeTrigger">Transcription provider</label>
-              <div class="relative" id="transcribeMenuWrap">
-                <input type="hidden" id="selectTranscribeProvider" value="auto">
-                <button type="button" id="transcribeTrigger" onclick="toggleMenu('transcribeTrigger', 'transcribeMenu')"
-                  aria-haspopup="listbox" aria-expanded="false" aria-controls="transcribeMenu"
-                  class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
-                  <span id="transcribeTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Auto (YouTube Captions First)</span>
-                  <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-
-                <div id="transcribeMenu" role="listbox" aria-label="Transcription provider"
-                  class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
-                  <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Provider</div>
-
-                  <button type="button" role="option" data-value="auto" data-label="Auto (YouTube Captions First)" onclick="selectTranscribe('auto')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Auto (YouTube Captions First)</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="youtube" data-label="YouTube Captions Only (Free)" onclick="selectTranscribe('youtube')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>YouTube Captions Only (Free)</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="groq" data-label="Groq Whisper" onclick="selectTranscribe('groq')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Groq Whisper</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="gemini" data-label="Gemini" onclick="selectTranscribe('gemini')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Gemini</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="elevenlabs" data-label="ElevenLabs Scribe" onclick="selectTranscribe('elevenlabs')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>ElevenLabs Scribe</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-
-                  <button type="button" role="option" data-value="whisper" data-label="Local Whisper" onclick="selectTranscribe('whisper')"
-                    class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                    <span>Local Whisper</span>
-                    <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <p class="text-[11px] text-zinc-400 -mt-3">Auto (YouTube Captions First) uses built-in YouTube captions for free first, then falls back to any configured speech-to-text key or Local Whisper. Local (No API Key) ranks moments offline using captions, heatmap, and audio cues.</p>
-          <p id="localModeHint" class="hidden rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200/90 -mt-1">
-            Local (No API Key) is active. API keys below are optional unless you use AI Subtitle Translation in Luna Studio.
-          </p>
-
-          <!-- Clip Output Language Row -->
-          <div class="space-y-1">
-            <div class="flex items-center justify-between text-xs gap-2">
-              <label class="font-medium text-zinc-200" for="clipLanguageTrigger">Clip Title &amp; Caption Language</label>
-              <span class="text-[11px] text-zinc-500">AI Short Clips</span>
-            </div>
-            <div class="relative" id="clipLanguageMenuWrap">
-              <input type="hidden" id="selectClipLanguage" value="id">
-              <button type="button" id="clipLanguageTrigger" onclick="toggleMenu('clipLanguageTrigger', 'clipLanguageMenu')"
-                aria-haspopup="listbox" aria-expanded="false" aria-controls="clipLanguageMenu"
-                class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
-                <span id="clipLanguageTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Indonesian</span>
-                <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-              </button>
-
-              <div id="clipLanguageMenu" role="listbox" aria-label="Clip title and caption language"
-                class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
-                <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Language</div>
-
-                <button type="button" role="option" data-value="id" data-label="Indonesian" onclick="setClipLanguage('id')"
-                  class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                  <span>Indonesian</span>
-                  <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                </button>
-
-                <button type="button" role="option" data-value="en" data-label="English" onclick="setClipLanguage('en')"
-                  class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
-                  <span>English</span>
-                  <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-                </button>
-              </div>
-            </div>
-            <p class="text-[11px] text-zinc-500">Language for Cloud AI-generated clip titles and captions. Local Zero-API mode and video transcripts follow the video's original spoken language.</p>
-          </div>
-
-          <!-- Google Gemini Row -->
-          <div class="space-y-1">
-            <div class="flex items-center justify-between text-xs">
-              <label class="font-medium text-zinc-200">Gemini API Key</label>
-              <div class="flex items-center gap-3">
-                <button type="button" onclick="testApiKey('gemini', 'wrapGemini', 'inputGemini', 'statusGemini', this)"
-                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
-                  <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-                  <span>Test Connection</span>
-                </button>
-                <span class="text-zinc-700 select-none">•</span>
-                <button type="button" id="changeGeminiKey" onclick="beginKeyChange('gemini')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans">Change Key</button>
-                <button type="button" id="saveGeminiKey" onclick="saveProviderKey('gemini')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans">Save Key</button>
-                <button type="button" id="cancelGeminiKey" onclick="cancelKeyChange('gemini')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans">Cancel</button>
-                <span id="geminiKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
-                <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer"
-                  class="text-[11px] text-zinc-400 hover:text-white transition font-mono">
-                  Get Key
-                </a>
-              </div>
-            </div>
-
-            <div class="t-input-wrap" id="wrapGemini">
-              <div class="t-input">
-                <input type="password" id="inputGemini" value="" oninput="providerKeyInputChanged('gemini')"
-                  placeholder="Enter your Gemini API key..."
-                  class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
-                <button type="button" onclick="toggleSecret('inputGemini', 'iconGeminiEye')"
-                  class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
-                  aria-label="Show / Hide">
-                  <i id="iconGeminiEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
-                </button>
-              </div>
-              <p class="t-error-msg" id="errGemini">This API key is invalid or has not been entered.</p>
-            </div>
-            <p id="geminiKeyState" class="text-[11px] text-zinc-500"></p>
-
-            <!-- Compact model details below the input -->
-            <div class="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
-              <span>Model: <code class="font-mono text-zinc-400" id="labelGeminiModel">gemini-3.8-flash</code></span>
-              <span id="statusGemini" class="font-mono transition-all"></span>
-            </div>
-          </div>
-
-          <!-- Groq Key Row -->
-          <div class="space-y-1 pt-1">
-            <div class="flex items-center justify-between text-xs">
-              <label class="font-medium text-zinc-200">Groq Cloud API Key</label>
-              <div class="flex items-center gap-3">
-                <button type="button" onclick="testApiKey('groq', 'wrapGroq', 'inputGroq', 'statusGroq', this)"
-                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
-                  <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-                  <span>Test Connection</span>
-                </button>
-                <span class="text-zinc-700 select-none">•</span>
-                <button type="button" id="changeGroqKey" onclick="beginKeyChange('groq')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans">Change Key</button>
-                <button type="button" id="saveGroqKey" onclick="saveProviderKey('groq')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans">Save Key</button>
-                <button type="button" id="cancelGroqKey" onclick="cancelKeyChange('groq')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans">Cancel</button>
-                <span id="groqKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
-                <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer"
-                  class="text-[11px] text-zinc-400 hover:text-white transition font-mono">
-                  Get Key
-                </a>
-              </div>
-            </div>
-
-            <div class="t-input-wrap" id="wrapGroq">
-              <div class="t-input">
-                <input type="password" id="inputGroq" value="" oninput="providerKeyInputChanged('groq')"
-                  placeholder="Enter your Groq API key..."
-                  class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
-                <button type="button" onclick="toggleSecret('inputGroq', 'iconGroqEye')"
-                  class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
-                  aria-label="Show / Hide">
-                  <i id="iconGroqEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
-                </button>
-              </div>
-              <p class="t-error-msg" id="errGroq">This API key is invalid or has not been entered.</p>
-            </div>
-            <p id="groqKeyState" class="text-[11px] text-zinc-500"></p>
-
-            <!-- Compact model details below the input -->
-            <div class="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
-              <span>Model: <code class="font-mono text-zinc-400" id="labelGroqModel">whisper-large-v3-turbo</code></span>
-              <span id="statusGroq" class="font-mono transition-all"></span>
-            </div>
-          </div>
-
-          <!-- ElevenLabs Key Row -->
-          <div class="space-y-1 pt-1" id="elevenlabs-key-row">
-            <div class="flex items-center justify-between text-xs">
-              <label class="font-medium text-zinc-200" for="inputElevenlabs">ElevenLabs API Key</label>
-              <div class="flex items-center gap-3">
-                <button type="button" onclick="testApiKey('elevenlabs', 'wrapElevenlabs', 'inputElevenlabs', 'statusElevenlabs', this)"
-                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
-                  <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-                  <span>Test Connection</span>
-                </button>
-                <span class="text-zinc-700 select-none">•</span>
-                <button type="button" id="changeElevenlabsKey" onclick="beginKeyChange('elevenlabs')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans">Change Key</button>
-                <button type="button" id="saveElevenlabsKey" onclick="saveProviderKey('elevenlabs')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans">Save Key</button>
-                <button type="button" id="cancelElevenlabsKey" onclick="cancelKeyChange('elevenlabs')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans">Cancel</button>
-                <span id="elevenlabsKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
-                <a href="https://elevenlabs.io/app/api/api-keys" target="_blank" rel="noopener noreferrer"
-                  class="text-[11px] text-zinc-400 hover:text-white transition font-mono">
-                  Get Key
-                </a>
-              </div>
-            </div>
-
-            <div class="t-input-wrap" id="wrapElevenlabs">
-              <div class="t-input">
-                <input type="password" id="inputElevenlabs" value="" oninput="providerKeyInputChanged('elevenlabs')"
-                  placeholder="Enter your ElevenLabs API key..."
-                  class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
-                <button type="button" onclick="toggleSecret('inputElevenlabs', 'iconElevenlabsEye')"
-                  class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
-                  aria-label="Show / Hide">
-                  <i id="iconElevenlabsEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
-                </button>
-              </div>
-              <p class="t-error-msg" id="errElevenlabs">This API key is invalid or has not been entered.</p>
-            </div>
-            <p id="elevenlabsKeyState" class="text-[11px] text-zinc-500"></p>
-
-            <!-- Compact model details below the input -->
-            <div class="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
-              <span>Model: <code class="font-mono text-zinc-400" id="labelElevenlabsModel">scribe_v3</code></span>
-              <span id="statusElevenlabs" class="font-mono transition-all"></span>
-            </div>
-          </div>
-
-          <!-- OpenAI-compatible Row -->
-          <div class="space-y-3">
-            <div class="space-y-1">
-              <label class="font-medium text-zinc-200 text-xs" for="inputOpenaiBase">OpenAI-compatible Base URL</label>
-              <div class="t-input-wrap">
-                <div class="t-input">
-                  <input type="text" id="inputOpenaiBase" onchange="loadOpenaiModels()" oninput="providerKeyInputChanged('openai')" value="" placeholder="https://api.openai.com/v1"
-                    class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
-                </div>
-              </div>
-            </div>
-            <div class="space-y-1">
-              <div class="flex items-center justify-between text-xs">
-                <label class="font-medium text-zinc-200" for="inputOpenai">OpenAI-compatible API Key</label>
-                <div class="flex items-center gap-3">
-                  <button type="button" onclick="testApiKey('openai', 'wrapOpenai', 'inputOpenai', 'statusOpenai', this)"
-                    class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
-                    <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-                    <span>Test Connection</span>
-                  </button>
-                  <span id="openaiKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
-                  <button type="button" id="changeOpenaiKey" onclick="beginKeyChange('openai')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans">Change Key</button>
-                  <button type="button" id="saveOpenaiKey" onclick="saveProviderKey('openai')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans">Save Key</button>
-                  <button type="button" id="cancelOpenaiKey" onclick="cancelKeyChange('openai')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans">Cancel</button>
-                </div>
-              </div>
-              <div class="t-input-wrap" id="wrapOpenai">
-                <div class="t-input">
-                  <input type="password" id="inputOpenai" onchange="loadOpenaiModels()" oninput="providerKeyInputChanged('openai')" value=""
-                    placeholder="Enter your API key..."
-                    class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
-                  <button type="button" onclick="toggleSecret('inputOpenai', 'iconOpenaiEye')"
-                    class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
-                    aria-label="Show / Hide">
-                    <i id="iconOpenaiEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
-                  </button>
-                </div>
-                <p class="t-error-msg" id="errOpenai">This API key is invalid or has not been entered.</p>
-              </div>
-              <p id="openaiKeyState" class="text-[11px] text-zinc-500"></p>
-              <div class="text-right text-[11px] pt-0.5"><span id="statusOpenai" class="font-mono transition-all"></span></div>
-            </div>
-            <div class="space-y-1">
-              <div class="flex items-center justify-between text-xs">
-                <label class="font-medium text-zinc-200" for="openaiModelTrigger">OpenAI-compatible Model</label>
-                <span id="statusOpenaiModels" class="text-[11px] text-zinc-500 font-mono"></span>
-              </div>
-              <div class="relative" id="openaiModelMenuWrap">
-                <input type="hidden" id="selectOpenaiModel" value="">
-                <button type="button" id="openaiModelTrigger" onclick="toggleMenu('openaiModelTrigger', 'openaiModelMenu')"
-                  aria-haspopup="listbox" aria-expanded="false" aria-controls="openaiModelMenu"
-                  class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
-                  <span id="openaiModelTriggerLabel" class="font-mono flex-1 min-w-0 truncate">Model</span>
-                  <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-
-                <div id="openaiModelMenu" role="listbox" aria-label="OpenAI-compatible model"
-                  class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
-                  <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Model</div>
-                  <div id="openaiModelItems"></div>
-                </div>
-              </div>
-              <div class="t-input-wrap hidden pt-1" id="wrapOpenaiModelCustom">
-                <div class="t-input">
-                  <input type="text" id="inputOpenaiModel" value="" placeholder="Model name"
-                    aria-label="Custom model name"
-                    class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section: Media Storage -->
-      <div class="pb-8 border-b border-white/[0.08] flex flex-col md:flex-row gap-6 md:gap-12">
-                <div class="w-full md:w-1/3 shrink-0">
-          <h2 class="font-sans text-sm font-semibold text-white tracking-wide">Media Storage</h2>
-          <p class="font-sans text-xs text-zinc-400 leading-relaxed mt-1">
-            Output directory for saved Workspace media. Move Folder transfers saved media only.
-          </p>
-        </div>
-
-                <div class="w-full md:w-2/3 space-y-3">
-          <div class="flex items-center justify-between text-xs">
-            <label class="font-medium text-zinc-200">Workspace Directory</label>
-            <div class="flex items-center gap-3">
-              <button type="button" onclick="browseStorageFolder()" id="btnBrowseFolder"
-                class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1.5 font-sans cursor-pointer group">
-                <i data-lucide="folder" class="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-colors"></i>
-                <span>Move Folder</span>
-              </button>
-              <span class="text-zinc-700 select-none">•</span>
-              <button type="button" onclick="openExplorer()"
-                class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1.5 font-sans cursor-pointer group">
-                <i data-lucide="folder-open" class="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-colors"></i>
-                <span>Open Folder</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="t-input-wrap" id="wrapStorage">
-            <div class="t-input">
-              <input type="text" id="inputStorage" value=""
-                placeholder="Example: D:\Luna-Media"
-                class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
-            </div>
-            <p class="t-error-msg" id="errStorage">Directory not found or inaccessible.</p>
-          </div>
-
-          <!-- Storage summary below the input (matches the provider sections) -->
-          <div class="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
-            <span>File Count: <code class="font-mono text-zinc-400" id="settingsTotalFiles">0 files</code></span>
-            <span>Total Storage: <code class="font-mono text-zinc-400" id="settingsTotalSize">0 MB</code></span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section: System Status -->
-      <div class="pb-8 mb-8 border-b border-white/[0.06] flex flex-col md:flex-row gap-6 md:gap-12">
-                <div class="w-full md:w-1/3 shrink-0">
-          <h2 class="font-sans text-sm font-semibold text-white tracking-wide">System Status</h2>
-          <p class="font-sans text-xs text-zinc-400 leading-relaxed mt-1">
-            Local utilities and processing dependencies.
-          </p>
-        </div>
-
-                <div class="w-full md:w-2/3 space-y-2">
-          <div class="flex items-center justify-between pb-2 border-b border-white/[0.06]">
-            <span class="font-medium text-zinc-200 text-xs">Local Dependencies</span>
-
-            <button type="button" id="btnCheckSystem" onclick="runSystemCheck(this)"
-              class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group shrink-0">
-              <i data-lucide="refresh-cw" id="checkSystemIcon" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-              <span id="checkSystemLabel">Check</span>
-            </button>
-          </div>
-
-          <!-- Checklist Rows with Checkmark Icons -->
-          <div class="space-y-1 pt-1">
-            <!-- FFmpeg -->
-            <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkFfmpeg"></i>
-                <div class="flex items-center gap-2">
-                  <span class="text-zinc-200 font-medium">FFmpeg & FFprobe</span>
-                  <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="ffmpeg">Checking...</span>
-                </div>
-              </div>
-              <span class="font-mono text-[11px] text-zinc-400" id="statusFfmpeg">Loading...</span>
-            </div>
-
-            <!-- yt-dlp -->
-            <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkYtdlp"></i>
-                <div class="flex items-center gap-2">
-                  <span class="text-zinc-200 font-medium">yt-dlp Engine</span>
-                  <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="ytdlp">Checking...</span>
-                </div>
-              </div>
-              <span class="font-mono text-[11px] text-zinc-400" id="statusYtdlp">Loading...</span>
-            </div>
-
-            <!-- OpenCV -->
-            <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkOpencv"></i>
-                <div class="flex items-center gap-2">
-                  <span class="text-zinc-200 font-medium">OpenCV Face Tracker</span>
-                  <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="opencv">Checking...</span>
-                </div>
-              </div>
-              <span class="font-mono text-[11px] text-zinc-400" id="statusOpencv">Loading...</span>
-            </div>
-
-            <!-- Storage Access -->
-            <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkStorage"></i>
-                <div class="flex items-center gap-2">
-                  <span class="text-zinc-200 font-medium">Media Directory Access</span>
-                  <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="storage">Checking...</span>
-                </div>
-              </div>
-              <span class="font-mono text-[11px] text-zinc-400" id="statusStorageAccess">Loading...</span>
-            </div>
-
-            <!-- YouTube cookies (included in the dependency checklist) -->
-            <div class="flex items-center justify-between text-xs py-2">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkCookies"></i>
-                <div class="flex items-center gap-2">
-                  <span class="text-zinc-200 font-medium">Cookies YouTube</span>
-                  <span class="text-[11px] text-zinc-500 font-mono" id="cookieFileDetail">(cookies.txt)</span>
-                </div>
-              </div>
-              <div class="flex items-center gap-3">
-                <input type="file" id="cookieFileInput" class="hidden" accept=".txt" onchange="handleCookieUpload(this)" />
-                <button type="button" id="btnChangeCookies" onclick="document.getElementById('cookieFileInput').click()"
-                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group shrink-0">
-                  <i data-lucide="upload" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
-                  <span>Change</span>
-                </button>
-                <span class="font-mono text-[11px] text-zinc-400" id="cookieStatusBadge">Checking</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Section: Studio Background -->
-      <div class="pb-8 flex flex-col md:flex-row gap-6 md:gap-12" id="settingsStudioBackgroundSection">
-        <div class="w-full md:w-1/3 shrink-0">
-          <h2 class="font-sans text-sm font-semibold text-white tracking-wide">Studio Background</h2>
-          <p class="font-sans text-xs text-zinc-400 leading-relaxed mt-1">
-            Choose the backdrop shown behind Studio. Static presets use zero GPU; changes apply and save automatically.
-          </p>
-        </div>
-
-        <div class="w-full md:w-2/3 space-y-3">
-          <div class="flex items-center justify-between text-xs">
-            <span class="font-medium text-zinc-200">Backdrop Preset</span>
-            <span id="studioBgSaveStatus" class="text-[11px] text-zinc-500 font-sans">Auto-saves on click</span>
-          </div>
-          <div id="studioBackgroundGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Studio background preset">
-          </div>
-        </div>
-      </div>
-
-    </section>
-
     <!-- Section 4: User Guide & Workflow (Docs Layout) -->
     <section id="section-guide" class="mb-12 hidden">
-      <div class="flex flex-col md:flex-row gap-8 lg:gap-10 items-start">
+      <div class="luna-guide-shell flex flex-col md:flex-row gap-8 lg:gap-10 items-start relative">
 
-        <!-- Left Docs Sidebar -->
-        <aside class="w-full md:w-56 lg:w-60 shrink-0 md:sticky md:top-24 md:pr-4">
+        <!-- Desktop Layout Spacer (reserves left column width while aside stays fixed) -->
+        <div id="lunaGuideSpacer" class="luna-guide-spacer hidden md:block md:w-56 lg:w-60 shrink-0" aria-hidden="true"></div>
+
+        <!-- Left Docs Sidebar (Stationary on desktop) -->
+        <aside id="lunaGuideAside" class="luna-guide-aside w-full md:w-56 lg:w-60 shrink-0 md:pr-6">
           <div role="tablist" id="guideTabsBar" aria-label="Documentation sections" class="flex md:flex-col gap-1.5 md:gap-5 overflow-x-auto pb-2 md:pb-0 scrollbar-none">
             <div class="flex md:flex-col gap-1 shrink-0">
               <span class="hidden md:block text-[12px] font-semibold text-white px-3 mb-1">
@@ -1527,6 +1145,7 @@
               </button>
             </div>
           </div>
+          <span class="luna-guide-divider" aria-hidden="true"></span>
         </aside>
 
         <!-- Right Docs Content -->
@@ -1684,6 +1303,27 @@
         </div>
       </div>
 
+      <!-- Interface, Navigation & Theme -->
+      <div class="space-y-4">
+        <h3 class="text-sm font-semibold text-white">
+          Navigation, Theme &amp; Studio Backgrounds
+        </h3>
+        <div class="divide-y divide-white/[0.07] border-t border-white/[0.07]">
+          <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
+            <span class="font-semibold text-white">Side or Top Navigation</span>
+            <p class="text-zinc-400 leading-relaxed">
+              Switch anytime under <strong>Settings &rarr; Navigation</strong> between the collapsible <strong>Side</strong> navigation drawer (with Quick Create, Recent Workspaces, Guide, Settings, and Theme controls) and the centered <strong>Top</strong> pill bar. Your layout choice persists across restarts.
+            </p>
+          </div>
+          <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
+            <span class="font-semibold text-white">Dark &amp; Light Mode</span>
+            <p class="text-zinc-400 leading-relaxed">
+              Toggle <strong>Dark</strong> or <strong>Light</strong> from the bottom of the Side navigation panel. In Dark mode, pick from 10 backdrops in <strong>Settings &rarr; Studio Background</strong> (including <strong>Default Dark</strong>, <strong>Lunar Waves</strong> WebGL motion, and 8 static cosmic gradients). In Light mode, Luna automatically switches to the clean Default Light backdrop while keeping your Dark preset saved.
+            </p>
+          </div>
+        </div>
+      </div>
+
     </section>
 
     <!-- Tab 2B: Luna Studio (Full Video Studio & AI Clipper Studio) -->
@@ -1735,7 +1375,7 @@
           <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
             <span class="font-semibold text-white">Basic, Crop &amp; Smart Audio</span>
             <p class="text-zinc-400 leading-relaxed">
-              Switch between <code class="font-mono text-zinc-300">Orig</code>, <code class="font-mono text-zinc-300">16:9</code>, <code class="font-mono text-zinc-300">9:16</code>, <code class="font-mono text-zinc-300">1:1</code>, and <code class="font-mono text-zinc-300">3:4</code> with a live dimmed full-frame crop guide — drag the bright box per segment to reframe, lock the cropped preview, or center back to 50%. Adjust per-block clip volume and enable <strong>Smart Audio</strong> (Normalize <code class="font-mono text-zinc-300">-14 LUFS</code>, Voice Denoise, Auto-Duck Music) while keeping instant lossless video copy.
+              Switch between <code class="font-mono text-zinc-300">Orig</code>, <code class="font-mono text-zinc-300">16:9</code>, <code class="font-mono text-zinc-300">9:16</code>, <code class="font-mono text-zinc-300">1:1</code>, and <code class="font-mono text-zinc-300">3:4</code> with a live dimmed full-frame crop guide: drag the bright box per segment to reframe, lock the cropped preview, or center back to 50%. Adjust per-block clip volume and enable <strong>Smart Audio</strong> (Normalize <code class="font-mono text-zinc-300">-14 LUFS</code>, Voice Denoise, Auto-Duck Music) while keeping instant lossless video copy.
             </p>
           </div>
           <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
@@ -1760,6 +1400,12 @@
             <span class="font-semibold text-white">Smart Export &amp; Full Render Notice</span>
             <p class="text-zinc-400 leading-relaxed">
               All edits are non-destructive (<code class="font-mono text-zinc-300">studio_state.json</code>) and never overwrite your source file. Trims, multi-block cuts, background music, and Smart Audio use instant lossless stream copy (<code class="font-mono text-zinc-300">&lt;5s</code>). When pixel-level edits are active (<strong>Adjust</strong>, <strong>Aspect Ratio Crop</strong>, <strong>Speed / Curve</strong>, or <strong>Subtitles</strong> in AI Clipper), Luna shows a feature-specific confirmation notice listing exactly which edits require full frame re-encoding, then accelerates rendering with GPU hardware encoding (NVENC / AMF / QSV / VideoToolbox) and parallel chunk processing while preserving original quality.
+            </p>
+          </div>
+          <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
+            <span class="font-semibold text-white">AI Clipper Options Tuning</span>
+            <p class="text-zinc-400 leading-relaxed">
+              Before generating clips in the <strong>AI Clipper</strong> tab, open <strong>Options</strong> to tune Clip Duration (<code class="font-mono text-zinc-300">Auto</code> or custom min/max seconds), Moment Focus prompts, Fast Mode partial ingest, burned-in captions, or stitched Compilation mode.
             </p>
           </div>
         </div>
@@ -1846,13 +1492,13 @@
         <div class="py-6 space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs">
             <span class="text-sm font-semibold text-white">2. AI Providers &amp; Offline Mode</span>
-            <span class="text-zinc-400 font-mono text-[11px]">Settings / .env</span>
+            <span class="text-zinc-400 font-mono text-[11px]">Settings &rarr; AI Providers</span>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            Studio downloads (Full HD Video, Video Trimmer, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can either run completely offline with <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong>, or add cloud keys in Settings and verify with Test Connection:
+            Studio downloads (Full HD Video, Video Trimmer, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can run completely offline with <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong>, or add cloud keys in <strong>Settings &rarr; AI Providers</strong> using the key-link shortcut, hover info hints, <strong>Test Connection</strong>, <strong>Change Key</strong>, or Trash key removal:
           </p>
           <ul class="guide-flow-step-points">
-            <li><strong>Clip Analysis Provider:</strong> Choose Auto, OpenAI-compatible (OpenAI, OpenRouter, custom base URLs), Google Gemini, or Local (No API Key) offline scoring using captions, heatmap, and audio cues.</li>
+            <li><strong>Clip Analysis Provider:</strong> Choose Auto, OpenAI-compatible (OpenAI, OpenRouter, custom base URLs with automatic chat model loading), Google Gemini, or Local (No API Key) offline scoring using captions, heatmap, and audio cues.</li>
             <li><strong>Transcription Provider:</strong> Defaults to Auto (YouTube Captions First), which reads native YouTube captions for free before falling back to Groq Whisper, ElevenLabs Scribe, Gemini, or Local Whisper. YouTube Captions Only (Free) skips paid STT completely.</li>
             <li><strong>Privacy Boundary:</strong> Video downloads and FFmpeg cuts run locally; cloud providers only receive transcripts (and audio when cloud transcription is used).</li>
           </ul>
@@ -1862,10 +1508,10 @@
         <div class="py-6 space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs">
             <span class="text-sm font-semibold text-white">3. YouTube Cookies (Bot &amp; Age-Restricted Bypass)</span>
-            <span class="text-zinc-400 font-mono text-[11px]">Settings upload / cookies.txt</span>
+            <span class="text-zinc-400 font-mono text-[11px]">System Status / cookies.txt</span>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            If YouTube prompts sign-in verification or 403 throttling on restricted videos, export your browser cookies via <em>Get cookies.txt LOCALLY</em> and click Change next to Cookies YouTube in Settings (or place <code class="font-mono text-zinc-300">cookies.txt</code> in the Luna root folder).
+            If YouTube prompts sign-in verification or 403 throttling on restricted videos, export your browser cookies via <em>Get cookies.txt LOCALLY</em> and click <strong>Change</strong> next to Cookies YouTube under <strong>Settings &rarr; System Status</strong> (or place <code class="font-mono text-zinc-300">cookies.txt</code> in the Luna root folder).
           </p>
         </div>
 
@@ -1873,10 +1519,10 @@
         <div class="py-6 space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs">
             <span class="text-sm font-semibold text-white">4. GPU Acceleration &amp; In-App Updates</span>
-            <span class="text-zinc-400 font-mono text-[11px]">automatic</span>
+            <span class="text-zinc-400 font-mono text-[11px]">Settings &rarr; Updates</span>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            When Luna Studio re-encodes video frames, it automatically probes available hardware encoders (<code class="font-mono text-zinc-300">h264_nvenc</code>, <code class="font-mono text-zinc-300">h264_amf</code>, <code class="font-mono text-zinc-300">h264_qsv</code>, or <code class="font-mono text-zinc-300">h264_videotoolbox</code>) and falls back smoothly to multi-threaded <code class="font-mono text-zinc-300">libx264</code>. Keep Luna up to date anytime via <strong>Settings &rarr; Check for Updates</strong> without touching your <code class="font-mono text-zinc-300">.env</code>, cookies, or media.
+            When Luna Studio re-encodes video frames, it automatically probes available hardware encoders (<code class="font-mono text-zinc-300">h264_nvenc</code>, <code class="font-mono text-zinc-300">h264_amf</code>, <code class="font-mono text-zinc-300">h264_qsv</code>, or <code class="font-mono text-zinc-300">h264_videotoolbox</code>) and falls back smoothly to multi-threaded <code class="font-mono text-zinc-300">libx264</code>. Keep Luna updated anytime via <strong>Settings &rarr; Updates &rarr; Check for Updates</strong> without overwriting your <code class="font-mono text-zinc-300">.env</code>, cookies, or Workspace media.
           </p>
         </div>
 
@@ -1914,7 +1560,7 @@
 
     </section>
 
-    <!-- Tab 4: Media Vault -->
+    <!-- Tab 4: Workspace -->
     <section id="tab-vault" class="guide-tab-pane hidden space-y-6">
 
       <!-- Visual Tree Hierarchy -->
@@ -1944,21 +1590,21 @@
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
           <span class="font-semibold text-white">Open in Luna Studio</span>
           <p class="text-zinc-400 leading-relaxed">
-            Launch <strong>Full Video Studio</strong> directly from YouTube Full Video, Instagram Reels, or TikTok MP4 workspaces — or <strong>AI Clipper Studio</strong> from AI Short Clips. Clicking <strong>Export</strong> saves a new <code class="font-mono text-zinc-300">*_edited.mp4</code> right inside the same workspace while leaving your original source file untouched.
+            Launch <strong>Full Video Studio</strong> directly from YouTube Full Video, Instagram Reels, or TikTok MP4 workspaces, or <strong>AI Clipper Studio</strong> from AI Short Clips. Clicking <strong>Export</strong> saves a new <code class="font-mono text-zinc-300">*_edited.mp4</code> right inside the same workspace while leaving your original source file untouched.
           </p>
         </div>
 
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
           <span class="font-semibold text-white">Rename Workspace</span>
           <p class="text-zinc-400 leading-relaxed">
-            Click the pencil icon on any workspace to update its display name in <code class="font-mono text-zinc-300">meta.json</code> and refresh the Workspace gallery instantly without breaking file links.
+            Use the three-dot menu on any workspace card to rename it inside <code class="font-mono text-zinc-300">meta.json</code>, open it in Luna Studio, or select items for bulk actions without breaking file links.
           </p>
         </div>
 
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
-          <span class="font-semibold text-white">Move Storage Folder</span>
+          <span class="font-semibold text-white">Move Storage &amp; Storage Breakdown</span>
           <p class="text-zinc-400 leading-relaxed">
-            Change the active storage root anytime from Settings &rarr; Media Storage &rarr; Move Folder to relocate or migrate future downloads to another drive.
+            Change the active storage root anytime from <strong>Settings &rarr; Media Storage &rarr; Move Folder</strong> to relocate or migrate saved media. The interactive <strong>Media Storage</strong> donut chart shows exact usage across <code class="font-mono text-zinc-300">AI Clipper</code>, <code class="font-mono text-zinc-300">YouTube Video</code>, <code class="font-mono text-zinc-300">Video Trimmer</code>, <code class="font-mono text-zinc-300">Instagram Reels</code>, <code class="font-mono text-zinc-300">TikTok</code>, and <code class="font-mono text-zinc-300">Audio MP3</code>.
           </p>
         </div>
 
@@ -1970,9 +1616,9 @@
         </div>
 
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
-          <span class="font-semibold text-white">Safe Deletion</span>
+          <span class="font-semibold text-white">Batch Select &amp; Safe Deletion</span>
           <p class="text-zinc-400 leading-relaxed">
-            Deleting a workspace opens a confirmation modal first, then safely clears only files inside the configured storage root directory.
+            Pick multiple workspaces or files using multi-select mode to delete items in one batch from the bottom selection bar. Single and batch deletions open a confirmation modal first and clear only files inside your storage root.
           </p>
         </div>
       </div>
@@ -2053,7 +1699,7 @@
             </svg>
           </div>
           <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
-            Simple cuts, background music, volume adjustments, and Smart Audio finish in seconds using lossless stream copy. When you enable pixel-level edits — <strong>Adjust / Looks</strong>, <strong>Aspect Ratio Crop</strong>, <strong>Clip Speed / Speed Curve</strong>, or <strong>Subtitles</strong> in AI Clipper — every frame must be re-encoded. The popup lists the exact active edits causing full rendering; original video quality is always preserved and GPU acceleration is used automatically.
+            Simple cuts, background music, volume adjustments, and Smart Audio finish in seconds using lossless stream copy. When you enable pixel-level edits (<strong>Adjust / Looks</strong>, <strong>Aspect Ratio Crop</strong>, <strong>Clip Speed / Speed Curve</strong>, or <strong>Subtitles</strong> in AI Clipper), every frame must be re-encoded. The popup lists the exact active edits causing full rendering; original video quality is always preserved and GPU acceleration is used automatically.
           </p>
         </div>
 
@@ -2078,6 +1724,30 @@
           </div>
           <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
             No. The speaker icon on the bottom timeline toolbar only mutes your local preview speaker and never affects exports. To mute the video's original audio track in the exported file (while keeping added background music audible), toggle the <strong>Original</strong> button in the left Audio panel.
+          </p>
+        </div>
+
+        <div class="py-3.5 cursor-pointer select-none" onclick="toggleFaq(this)">
+          <div class="flex items-center justify-between">
+            <span class="text-xs sm:text-sm font-medium text-white">How do I switch between Dark/Light theme or Top/Side navigation?</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="faq-chevron transition-transform duration-200 text-zinc-400 shrink-0 ml-2">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </div>
+          <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
+            Open <strong>Settings &rarr; Navigation</strong> to switch between <strong>Top</strong> and <strong>Side</strong> navigation bar positions. In Side navigation, expand the left sidebar and click <strong>Dark</strong> or <strong>Light</strong> at the bottom; both preferences persist automatically in <code class="font-mono text-zinc-300">.env</code> across reloads.
+          </p>
+        </div>
+
+        <div class="py-3.5 cursor-pointer select-none" onclick="toggleFaq(this)">
+          <div class="flex items-center justify-between">
+            <span class="text-xs sm:text-sm font-medium text-white">Why does Light mode hide my Studio Background preset?</span>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="faq-chevron transition-transform duration-200 text-zinc-400 shrink-0 ml-2">
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </div>
+          <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
+            Light mode intentionally enforces a crisp Default Light canvas regardless of your Dark preset (including WebGL Lunar Waves) for comfortable daytime readability. Your chosen Dark preset stays saved and resumes automatically when you switch back to Dark mode.
           </p>
         </div>
 
@@ -2106,6 +1776,877 @@
     </section>
 
   </main>
+
+  <!-- Settings Modal Popup (Antigravity Two-Column Layout) -->
+  <section id="section-settings" class="luna-settings-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalHeading"
+    onclick="if (event.target === this) closeSettingsModal()">
+    <div id="settingsDropdownBackdrop" onclick="closeAllMenus()" class="luna-dropdown-backdrop is-settings-backdrop hidden" aria-hidden="true"></div>
+    <div id="settingsModalDialog" class="luna-settings-modal">
+
+      <!-- Left Navigation Rail -->
+      <aside class="luna-settings-nav" aria-label="Settings sections">
+        <div class="luna-settings-nav-header">
+          <h1 id="settingsModalHeading" class="luna-settings-modal-title">Settings</h1>
+        </div>
+        <div class="luna-settings-nav-list" role="tablist" aria-label="Settings categories">
+          <button type="button" role="tab" aria-selected="true" class="luna-settings-nav-item is-active" data-settings-nav="providers" onclick="selectSettingsCategory('providers')">
+            <span>AI Providers</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="luna-settings-nav-item" data-settings-nav="storage" onclick="selectSettingsCategory('storage')">
+            <span>Media Storage</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="luna-settings-nav-item" data-settings-nav="system" onclick="selectSettingsCategory('system')">
+            <span>System Status</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="luna-settings-nav-item" data-settings-nav="navigation" onclick="selectSettingsCategory('navigation')">
+            <span>Navigation</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="luna-settings-nav-item" data-settings-nav="background" onclick="selectSettingsCategory('background')">
+            <span>Studio Background</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="luna-settings-nav-item" data-settings-nav="updates" onclick="selectSettingsCategory('updates')">
+            <span>Updates</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Content Area -->
+      <div class="luna-settings-main">
+        <div class="luna-settings-main-header">
+          <div class="min-w-0 flex-1">
+            <h2 id="settingsPaneHeading" class="luna-settings-pane-title">AI Providers</h2>
+            <p id="settingsPaneDesc" class="luna-settings-pane-desc">Configure API keys, models, and transcription.</p>
+          </div>
+          <button type="button" id="btnCloseSettingsModal" onclick="closeSettingsModal()" aria-label="Close Settings"
+            class="luna-settings-close-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div id="settingsModalScrollPane" class="luna-settings-scroll">
+
+          <!-- Pane 1: AI Providers -->
+          <div id="settingsProvidersSection" data-settings-pane="providers" class="luna-settings-pane space-y-5">
+            <!-- Routing & Output Language -->
+            <div class="luna-settings-rows">
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="llmProviderTrigger">Clip analysis provider</label>
+                    <button type="button" id="llmProviderInfoBtn" aria-expanded="false" aria-controls="llmProviderInfoPopover"
+                      aria-label="About Clip analysis provider"
+                      onclick="toggleOptionInfoPopover('llmProviderInfoPopover', 'llmProviderInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="llmProviderInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Clip Analysis Provider</div>
+                      <p class="text-[11px] text-zinc-400">Auto chooses your configured cloud AI key first. Local (No API Key) ranks moments offline using captions, heatmap, and audio cues.</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="relative" id="llmProviderMenuWrap">
+                        <input type="hidden" id="selectLlmProvider" value="">
+                        <button type="button" id="llmProviderTrigger" onclick="toggleLlmProviderMenu()"
+                          aria-haspopup="listbox" aria-expanded="false" aria-controls="llmProviderMenu"
+                          class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                          <span id="llmProviderTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Auto</span>
+                          <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+
+                        <div id="llmProviderMenu" role="listbox" aria-label="Clip analysis provider"
+                          class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                          <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Provider</div>
+
+                          <button type="button" role="option" data-value="" data-label="Auto" onclick="setLlmProvider('')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Auto</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="openai" data-label="OpenAI-compatible" onclick="setLlmProvider('openai')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>OpenAI-compatible</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="gemini" data-label="Gemini" onclick="setLlmProvider('gemini')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Gemini</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="local" data-label="Local (No API Key)" onclick="setLlmProvider('local')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Local (No API Key)</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="transcribeTrigger">Transcription provider</label>
+                    <button type="button" id="transcribeInfoBtn" aria-expanded="false" aria-controls="transcribeInfoPopover"
+                      aria-label="About Transcription provider"
+                      onclick="toggleOptionInfoPopover('transcribeInfoPopover', 'transcribeInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="transcribeInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Transcription Provider</div>
+                      <p class="text-[11px] text-zinc-400">Auto (YouTube Captions First) uses built-in YouTube captions for free first, then falls back to any configured speech-to-text key or Local Whisper.</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="relative" id="transcribeMenuWrap">
+                        <input type="hidden" id="selectTranscribeProvider" value="auto">
+                        <button type="button" id="transcribeTrigger" onclick="toggleMenu('transcribeTrigger', 'transcribeMenu')"
+                          aria-haspopup="listbox" aria-expanded="false" aria-controls="transcribeMenu"
+                          class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                          <span id="transcribeTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Auto (YouTube Captions First)</span>
+                          <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+
+                        <div id="transcribeMenu" role="listbox" aria-label="Transcription provider"
+                          class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                          <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Provider</div>
+
+                          <button type="button" role="option" data-value="auto" data-label="Auto (YouTube Captions First)" onclick="selectTranscribe('auto')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Auto (YouTube Captions First)</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="youtube" data-label="YouTube Captions Only (Free)" onclick="selectTranscribe('youtube')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>YouTube Captions Only (Free)</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="groq" data-label="Groq Whisper" onclick="selectTranscribe('groq')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Groq Whisper</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="gemini" data-label="Gemini" onclick="selectTranscribe('gemini')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Gemini</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="elevenlabs" data-label="ElevenLabs Scribe" onclick="selectTranscribe('elevenlabs')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>ElevenLabs Scribe</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="whisper" data-label="Local Whisper" onclick="selectTranscribe('whisper')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Local Whisper</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+
+              <p id="localModeHint" class="luna-setting-note hidden">
+                <span class="luna-setting-note-prefix">Note:</span> Local (No API Key) is active. API keys are optional unless using AI Subtitle Translation in Studio.
+              </p>
+
+              <!-- Clip Output Language Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="clipLanguageTrigger">Clip Title &amp; Caption Language</label>
+                    <button type="button" id="clipLanguageInfoBtn" aria-expanded="false" aria-controls="clipLanguageInfoPopover"
+                      aria-label="About Clip Title and Caption Language"
+                      onclick="toggleOptionInfoPopover('clipLanguageInfoPopover', 'clipLanguageInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="clipLanguageInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Title &amp; Caption Language</div>
+                      <p class="text-[11px] text-zinc-400">Language for Cloud AI-generated clip titles and captions. Local Zero-API mode and video transcripts follow the video's original spoken language.</p>
+                    </div>
+                  </div>
+                  <p class="luna-setting-row-sub">AI Short Clips</p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="relative" id="clipLanguageMenuWrap">
+                        <input type="hidden" id="selectClipLanguage" value="id">
+                        <button type="button" id="clipLanguageTrigger" onclick="toggleMenu('clipLanguageTrigger', 'clipLanguageMenu')"
+                          aria-haspopup="listbox" aria-expanded="false" aria-controls="clipLanguageMenu"
+                          class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                          <span id="clipLanguageTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Indonesian</span>
+                          <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+
+                        <div id="clipLanguageMenu" role="listbox" aria-label="Clip title and caption language"
+                          class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                          <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Language</div>
+
+                          <button type="button" role="option" data-value="id" data-label="Indonesian" onclick="setClipLanguage('id')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Indonesian</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="en" data-label="English" onclick="setClipLanguage('en')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>English</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- API Keys & Models -->
+            <h3 class="luna-settings-section-subhead">API Keys &amp; Models</h3>
+            <div class="luna-settings-rows">
+              <!-- Google Gemini Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="inputGemini">Gemini API Key</label>
+                    <button type="button" id="geminiKeyInfoBtn" aria-expanded="false" aria-controls="geminiKeyInfoPopover"
+                      aria-label="About Gemini API Key"
+                      onclick="toggleOptionInfoPopover('geminiKeyInfoPopover', 'geminiKeyInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="geminiKeyInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Gemini API Key</div>
+                      <div class="text-[11px] text-zinc-300 mb-1.5">Model: <code class="font-mono text-white" id="labelGeminiModel">gemini-3.8-flash</code></div>
+                      <p id="geminiKeyState" class="text-[11px]"></p>
+                    </div>
+                  </div>
+                  <div class="luna-setting-key-actions">
+                    <button type="button" onclick="testApiKey('gemini', 'wrapGemini', 'inputGemini', 'statusGemini', this)"
+                      class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
+                      <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                      <span>Test Connection</span>
+                    </button>
+                    <span id="geminiKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
+                    <button type="button" id="changeGeminiKey" onclick="beginKeyChange('gemini')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans cursor-pointer">Change Key</button>
+                    <button type="button" id="saveGeminiKey" onclick="saveProviderKey('gemini')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans cursor-pointer">Save Key</button>
+                    <button type="button" id="cancelGeminiKey" onclick="cancelKeyChange('gemini')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans cursor-pointer">Cancel</button>
+                  </div>
+                  <span id="statusGemini" class="luna-setting-status-line font-mono transition-all"></span>
+                  <p id="geminiKeyEditHint" class="hidden text-[11px] leading-snug mt-1"></p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="t-input-wrap" id="wrapGemini">
+                        <div class="t-input">
+                          <input type="password" id="inputGemini" value="" oninput="providerKeyInputChanged('gemini')"
+                            placeholder="Enter your Gemini API key..."
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
+                          <button type="button" onclick="toggleSecret('inputGemini', 'iconGeminiEye')"
+                            class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
+                            aria-label="Show / Hide">
+                            <i id="iconGeminiEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
+                          </button>
+                          <span id="deleteGeminiKeyWrap" class="hidden luna-info-anchor luna-key-delete-wrap">
+                            <button type="button" id="deleteGeminiKeyBtn" onclick="deleteProviderKey('gemini')"
+                              aria-label="Delete Gemini API Key"
+                              class="luna-key-delete-btn luna-hover-trigger">
+                              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                            <div id="deleteGeminiKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                              Delete API key
+                            </div>
+                          </span>
+                        </div>
+                        <p class="t-error-msg" id="errGemini">This API key is invalid or has not been entered.</p>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside luna-info-anchor">
+                      <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer"
+                        id="geminiGetKeyLink" aria-label="Get your API key here at aistudio.google.com"
+                        class="luna-ext-key-link luna-hover-trigger">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                          <polyline points="15 3 21 3 21 9"/>
+                          <line x1="10" y1="14" x2="21" y2="3"/>
+                        </svg>
+                      </a>
+                      <div id="geminiGetKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                        Get your API key here at <span class="text-white font-medium">aistudio.google.com</span>
+                      </div>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Groq Key Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="inputGroq">Groq Cloud API Key</label>
+                    <button type="button" id="groqKeyInfoBtn" aria-expanded="false" aria-controls="groqKeyInfoPopover"
+                      aria-label="About Groq Cloud API Key"
+                      onclick="toggleOptionInfoPopover('groqKeyInfoPopover', 'groqKeyInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="groqKeyInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Groq Cloud API Key</div>
+                      <div class="text-[11px] text-zinc-300 mb-1.5">Model: <code class="font-mono text-white" id="labelGroqModel">whisper-large-v3-turbo</code></div>
+                      <p id="groqKeyState" class="text-[11px]"></p>
+                    </div>
+                  </div>
+                  <div class="luna-setting-key-actions">
+                    <button type="button" onclick="testApiKey('groq', 'wrapGroq', 'inputGroq', 'statusGroq', this)"
+                      class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
+                      <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                      <span>Test Connection</span>
+                    </button>
+                    <span id="groqKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
+                    <button type="button" id="changeGroqKey" onclick="beginKeyChange('groq')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans cursor-pointer">Change Key</button>
+                    <button type="button" id="saveGroqKey" onclick="saveProviderKey('groq')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans cursor-pointer">Save Key</button>
+                    <button type="button" id="cancelGroqKey" onclick="cancelKeyChange('groq')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans cursor-pointer">Cancel</button>
+                  </div>
+                  <span id="statusGroq" class="luna-setting-status-line font-mono transition-all"></span>
+                  <p id="groqKeyEditHint" class="hidden text-[11px] leading-snug mt-1"></p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="t-input-wrap" id="wrapGroq">
+                        <div class="t-input">
+                          <input type="password" id="inputGroq" value="" oninput="providerKeyInputChanged('groq')"
+                            placeholder="Enter your Groq API key..."
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
+                          <button type="button" onclick="toggleSecret('inputGroq', 'iconGroqEye')"
+                            class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
+                            aria-label="Show / Hide">
+                            <i id="iconGroqEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
+                          </button>
+                          <span id="deleteGroqKeyWrap" class="hidden luna-info-anchor luna-key-delete-wrap">
+                            <button type="button" id="deleteGroqKeyBtn" onclick="deleteProviderKey('groq')"
+                              aria-label="Delete Groq Cloud API Key"
+                              class="luna-key-delete-btn luna-hover-trigger">
+                              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                            <div id="deleteGroqKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                              Delete API key
+                            </div>
+                          </span>
+                        </div>
+                        <p class="t-error-msg" id="errGroq">This API key is invalid or has not been entered.</p>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside luna-info-anchor">
+                      <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer"
+                        id="groqGetKeyLink" aria-label="Get your API key here at console.groq.com"
+                        class="luna-ext-key-link luna-hover-trigger">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                          <polyline points="15 3 21 3 21 9"/>
+                          <line x1="10" y1="14" x2="21" y2="3"/>
+                        </svg>
+                      </a>
+                      <div id="groqGetKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                        Get your API key here at <span class="text-white font-medium">console.groq.com</span>
+                      </div>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ElevenLabs Key Row -->
+              <div class="luna-setting-row" id="elevenlabs-key-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="inputElevenlabs">ElevenLabs API Key</label>
+                    <button type="button" id="elevenlabsKeyInfoBtn" aria-expanded="false" aria-controls="elevenlabsKeyInfoPopover"
+                      aria-label="About ElevenLabs API Key"
+                      onclick="toggleOptionInfoPopover('elevenlabsKeyInfoPopover', 'elevenlabsKeyInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="elevenlabsKeyInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">ElevenLabs API Key</div>
+                      <div class="text-[11px] text-zinc-300 mb-1.5">Model: <code class="font-mono text-white" id="labelElevenlabsModel">scribe_v3</code></div>
+                      <p id="elevenlabsKeyState" class="text-[11px]"></p>
+                    </div>
+                  </div>
+                  <div class="luna-setting-key-actions">
+                    <button type="button" onclick="testApiKey('elevenlabs', 'wrapElevenlabs', 'inputElevenlabs', 'statusElevenlabs', this)"
+                      class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
+                      <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                      <span>Test Connection</span>
+                    </button>
+                    <span id="elevenlabsKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
+                    <button type="button" id="changeElevenlabsKey" onclick="beginKeyChange('elevenlabs')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans cursor-pointer">Change Key</button>
+                    <button type="button" id="saveElevenlabsKey" onclick="saveProviderKey('elevenlabs')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans cursor-pointer">Save Key</button>
+                    <button type="button" id="cancelElevenlabsKey" onclick="cancelKeyChange('elevenlabs')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans cursor-pointer">Cancel</button>
+                  </div>
+                  <span id="statusElevenlabs" class="luna-setting-status-line font-mono transition-all"></span>
+                  <p id="elevenlabsKeyEditHint" class="hidden text-[11px] leading-snug mt-1"></p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="t-input-wrap" id="wrapElevenlabs">
+                        <div class="t-input">
+                          <input type="password" id="inputElevenlabs" value="" oninput="providerKeyInputChanged('elevenlabs')"
+                            placeholder="Enter your ElevenLabs API key..."
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
+                          <button type="button" onclick="toggleSecret('inputElevenlabs', 'iconElevenlabsEye')"
+                            class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
+                            aria-label="Show / Hide">
+                            <i id="iconElevenlabsEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
+                          </button>
+                          <span id="deleteElevenlabsKeyWrap" class="hidden luna-info-anchor luna-key-delete-wrap">
+                            <button type="button" id="deleteElevenlabsKeyBtn" onclick="deleteProviderKey('elevenlabs')"
+                              aria-label="Delete ElevenLabs API Key"
+                              class="luna-key-delete-btn luna-hover-trigger">
+                              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                            <div id="deleteElevenlabsKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                              Delete API key
+                            </div>
+                          </span>
+                        </div>
+                        <p class="t-error-msg" id="errElevenlabs">This API key is invalid or has not been entered.</p>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside luna-info-anchor">
+                      <a href="https://elevenlabs.io/app/api/api-keys" target="_blank" rel="noopener noreferrer"
+                        id="elevenlabsGetKeyLink" aria-label="Get your API key here at elevenlabs.io"
+                        class="luna-ext-key-link luna-hover-trigger">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                          <polyline points="15 3 21 3 21 9"/>
+                          <line x1="10" y1="14" x2="21" y2="3"/>
+                        </svg>
+                      </a>
+                      <div id="elevenlabsGetKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                        Get your API key here at <span class="text-white font-medium">elevenlabs.io</span>
+                      </div>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- OpenAI-compatible Base URL Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="inputOpenaiBase">OpenAI-compatible Base URL</label>
+                    <button type="button" id="openaiBaseInfoBtn" aria-expanded="false" aria-controls="openaiBaseInfoPopover"
+                      aria-label="About OpenAI-compatible Base URL"
+                      onclick="toggleOptionInfoPopover('openaiBaseInfoPopover', 'openaiBaseInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="openaiBaseInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">OpenAI-compatible Endpoint</div>
+                      <p class="text-[11px] text-zinc-400">Custom Chat Completions base URL for OpenAI, OpenRouter, Ollama, or compatible servers.</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="t-input-wrap">
+                        <div class="t-input">
+                          <input type="text" id="inputOpenaiBase" onchange="loadOpenaiModels()" oninput="providerKeyInputChanged('openai')" value="" placeholder="https://api.openai.com/v1"
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- OpenAI-compatible API Key Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="inputOpenai">OpenAI-compatible API Key</label>
+                    <button type="button" id="openaiKeyInfoBtn" aria-expanded="false" aria-controls="openaiKeyInfoPopover"
+                      aria-label="About OpenAI-compatible API Key"
+                      onclick="toggleOptionInfoPopover('openaiKeyInfoPopover', 'openaiKeyInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="openaiKeyInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">OpenAI-compatible API Key</div>
+                      <p id="openaiKeyState" class="text-[11px]"></p>
+                    </div>
+                  </div>
+                  <div class="luna-setting-key-actions">
+                    <button type="button" onclick="testApiKey('openai', 'wrapOpenai', 'inputOpenai', 'statusOpenai', this)"
+                      class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group">
+                      <i data-lucide="activity" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                      <span>Test Connection</span>
+                    </button>
+                    <span id="openaiKeyActionDot" class="hidden text-zinc-700 select-none">•</span>
+                    <button type="button" id="changeOpenaiKey" onclick="beginKeyChange('openai')" class="hidden text-[11px] text-zinc-400 hover:text-white transition font-sans cursor-pointer">Change Key</button>
+                    <button type="button" id="saveOpenaiKey" onclick="saveProviderKey('openai')" disabled class="hidden text-[11px] text-emerald-400/50 disabled:cursor-not-allowed hover:text-emerald-300 transition font-sans cursor-pointer">Save Key</button>
+                    <button type="button" id="cancelOpenaiKey" onclick="cancelKeyChange('openai')" class="hidden text-[11px] text-zinc-500 hover:text-white transition font-sans cursor-pointer">Cancel</button>
+                  </div>
+                  <span id="statusOpenai" class="luna-setting-status-line font-mono transition-all"></span>
+                  <p id="openaiKeyEditHint" class="hidden text-[11px] leading-snug mt-1"></p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="t-input-wrap" id="wrapOpenai">
+                        <div class="t-input">
+                          <input type="password" id="inputOpenai" onchange="loadOpenaiModels()" oninput="providerKeyInputChanged('openai')" value=""
+                            placeholder="Enter your API key..."
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 disabled:opacity-100 disabled:cursor-default outline-none" />
+                          <button type="button" onclick="toggleSecret('inputOpenai', 'iconOpenaiEye')"
+                            class="p-2 text-zinc-400 hover:text-white transition cursor-pointer shrink-0"
+                            aria-label="Show / Hide">
+                            <i id="iconOpenaiEye" data-lucide="eye" class="w-3.5 h-3.5"></i>
+                          </button>
+                          <span id="deleteOpenaiKeyWrap" class="hidden luna-info-anchor luna-key-delete-wrap">
+                            <button type="button" id="deleteOpenaiKeyBtn" onclick="deleteProviderKey('openai')"
+                              aria-label="Delete OpenAI-compatible API Key"
+                              class="luna-key-delete-btn luna-hover-trigger">
+                              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                            </button>
+                            <div id="deleteOpenaiKeyTooltip" role="tooltip" class="luna-info-popover luna-hover-tooltip hidden">
+                              Delete API key
+                            </div>
+                          </span>
+                        </div>
+                        <p class="t-error-msg" id="errOpenai">This API key is invalid or has not been entered.</p>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- OpenAI-compatible Model Row -->
+              <div class="luna-setting-row">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row">
+                    <label class="luna-setting-label" for="openaiModelTrigger">OpenAI-compatible Model</label>
+                  </div>
+                  <p class="luna-setting-row-sub"><span id="statusOpenaiModels" class="font-mono text-zinc-500"></span></p>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="relative" id="openaiModelMenuWrap">
+                        <input type="hidden" id="selectOpenaiModel" value="">
+                        <button type="button" id="openaiModelTrigger" onclick="toggleMenu('openaiModelTrigger', 'openaiModelMenu')"
+                          aria-haspopup="listbox" aria-expanded="false" aria-controls="openaiModelMenu"
+                          class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                          <span id="openaiModelTriggerLabel" class="font-mono flex-1 min-w-0 truncate">Model</span>
+                          <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+
+                        <div id="openaiModelMenu" role="listbox" aria-label="OpenAI-compatible model"
+                          class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                          <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Model</div>
+                          <div id="openaiModelItems"></div>
+                        </div>
+                      </div>
+                      <div class="t-input-wrap hidden pt-2" id="wrapOpenaiModelCustom">
+                        <div class="t-input">
+                          <input type="text" id="inputOpenaiModel" value="" placeholder="Model name"
+                            aria-label="Custom model name"
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 2: Media Storage -->
+          <div id="settingsStorageSection" data-settings-pane="storage" class="luna-settings-pane hidden space-y-3">
+            <div class="flex items-center justify-between text-xs">
+              <label class="font-medium text-zinc-200">Workspace Directory</label>
+              <div class="flex items-center gap-3">
+                <button type="button" onclick="browseStorageFolder()" id="btnBrowseFolder"
+                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1.5 font-sans cursor-pointer group">
+                  <i data-lucide="folder" class="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-colors"></i>
+                  <span>Move Folder</span>
+                </button>
+                <span class="text-zinc-700 select-none">•</span>
+                <button type="button" onclick="openExplorer()"
+                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1.5 font-sans cursor-pointer group">
+                  <i data-lucide="folder-open" class="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-colors"></i>
+                  <span>Open Folder</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="t-input-wrap" id="wrapStorage">
+              <div class="t-input">
+                <input type="text" id="inputStorage" value=""
+                  placeholder="Example: D:\Luna-Media"
+                  class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+              </div>
+              <p class="t-error-msg" id="errStorage">Directory not found or inaccessible.</p>
+            </div>
+
+            <div class="flex items-center justify-between text-[11px] text-zinc-500 pt-0.5">
+              <span>File Count: <span class="font-sans font-medium tabular-nums text-zinc-400" id="settingsTotalFiles">0 files</span></span>
+              <span>Total Storage: <span class="font-sans font-medium tabular-nums text-zinc-400" id="settingsTotalSize">0 MB</span></span>
+            </div>
+            <p class="text-[11px] text-zinc-500">Move Folder transfers saved media only.</p>
+
+            <!-- Media Storage Breakdown Donut Chart -->
+            <div id="storageBreakdownCard" class="luna-storage-breakdown">
+              <div class="luna-storage-donut-wrap">
+                <svg id="storageDonutSvg" viewBox="0 0 180 180" class="luna-storage-donut-svg" role="img" aria-label="Media storage distribution"></svg>
+                <div class="luna-storage-donut-center">
+                  <div class="luna-storage-donut-inner">
+                    <span id="storageDonutCenterValue" class="luna-storage-center-value">0 MB</span>
+                    <span class="luna-storage-center-label">Total storage</span>
+                  </div>
+                </div>
+                <div id="storageDonutTooltip" class="luna-storage-tooltip hidden" role="status"></div>
+              </div>
+              <div id="storageBreakdownLegend" class="luna-storage-legend"></div>
+            </div>
+          </div>
+
+          <!-- Pane 3: System Status -->
+          <div id="settingsSystemSection" data-settings-pane="system" class="luna-settings-pane hidden space-y-2">
+            <div class="flex items-center justify-between pb-2 border-b border-white/[0.06]">
+              <span class="font-medium text-zinc-200 text-xs">Local Dependencies</span>
+
+              <button type="button" id="btnCheckSystem" onclick="runSystemCheck(this)"
+                class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group shrink-0">
+                <i data-lucide="refresh-cw" id="checkSystemIcon" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                <span id="checkSystemLabel">Check</span>
+              </button>
+            </div>
+
+            <div class="space-y-1 pt-1">
+              <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
+                <div class="flex items-center gap-2.5">
+                  <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkFfmpeg"></i>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-200 font-medium">FFmpeg & FFprobe</span>
+                    <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="ffmpeg">Checking...</span>
+                  </div>
+                </div>
+                <span class="font-mono text-[11px] text-zinc-400" id="statusFfmpeg">Loading...</span>
+              </div>
+
+              <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
+                <div class="flex items-center gap-2.5">
+                  <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkYtdlp"></i>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-200 font-medium">yt-dlp Engine</span>
+                    <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="ytdlp">Checking...</span>
+                  </div>
+                </div>
+                <span class="font-mono text-[11px] text-zinc-400" id="statusYtdlp">Loading...</span>
+              </div>
+
+              <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
+                <div class="flex items-center gap-2.5">
+                  <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkOpencv"></i>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-200 font-medium">OpenCV Face Tracker</span>
+                    <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="opencv">Checking...</span>
+                  </div>
+                </div>
+                <span class="font-mono text-[11px] text-zinc-400" id="statusOpencv">Loading...</span>
+              </div>
+
+              <div class="flex items-center justify-between text-xs py-2 border-b border-white/[0.04]">
+                <div class="flex items-center gap-2.5">
+                  <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkStorage"></i>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-200 font-medium">Media Directory Access</span>
+                    <span class="hidden text-[11px] text-amber-400 font-mono" data-sys-checking="storage">Checking...</span>
+                  </div>
+                </div>
+                <span class="font-mono text-[11px] text-zinc-400" id="statusStorageAccess">Loading...</span>
+              </div>
+
+              <div class="flex items-center justify-between text-xs py-2">
+                <div class="flex items-center gap-2.5">
+                  <i data-lucide="check" class="w-4 h-4 text-emerald-400" id="chkCookies"></i>
+                  <div class="flex items-center gap-2">
+                    <span class="text-zinc-200 font-medium">Cookies YouTube</span>
+                    <span class="text-[11px] text-zinc-500 font-mono" id="cookieFileDetail">(cookies.txt)</span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-3">
+                  <input type="file" id="cookieFileInput" class="hidden" accept=".txt" onchange="handleCookieUpload(this)" />
+                  <button type="button" id="btnChangeCookies" onclick="document.getElementById('cookieFileInput').click()"
+                    class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer group shrink-0">
+                    <i data-lucide="upload" class="w-3 h-3 text-zinc-500 group-hover:text-emerald-400 transition-colors"></i>
+                    <span>Change</span>
+                  </button>
+                  <span class="font-mono text-[11px] text-zinc-400" id="cookieStatusBadge">Checking</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 4: Navigation Layout -->
+          <div id="settingsNavigationSection" data-settings-pane="navigation" class="luna-settings-pane hidden space-y-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-medium text-zinc-200">Bar Position</span>
+              <span id="navLayoutSaveStatus" class="text-[11px] text-zinc-500 font-sans">Auto-saves on click</span>
+            </div>
+            <div id="navLayoutGrid" class="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Navigation bar position">
+              <button type="button" id="navOptSide" class="bg-preset-card" role="radio" aria-checked="true" data-nav-layout-option="side" onclick="selectNavLayout('side')">
+                <div class="bg-preset-swatch luna-nav-preview-swatch is-side">
+                  <div class="luna-nav-preview-side-bar">
+                    <div class="luna-nav-side-group">
+                      <span class="luna-nav-dot is-brand"></span>
+                      <span class="luna-nav-side-pill is-active"></span>
+                      <span class="luna-nav-side-pill"></span>
+                      <span class="luna-nav-side-pill"></span>
+                    </div>
+                    <div class="luna-nav-side-group">
+                      <span class="luna-nav-dot"></span>
+                      <span class="luna-nav-dot"></span>
+                    </div>
+                  </div>
+                </div>
+                <div class="bg-preset-meta">
+                  <span class="nav-layout-card-title text-[11px] font-sans font-medium truncate text-zinc-300">Side</span>
+                  <svg class="nav-layout-check hidden w-3.5 h-3.5 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"></path>
+                  </svg>
+                </div>
+              </button>
+
+              <button type="button" id="navOptTop" class="bg-preset-card" role="radio" aria-checked="false" data-nav-layout-option="top" onclick="selectNavLayout('top')">
+                <div class="bg-preset-swatch luna-nav-preview-swatch">
+                  <div class="luna-nav-preview-top-bar">
+                    <span class="luna-nav-dot is-brand"></span>
+                    <span class="luna-nav-tabs-group">
+                      <span class="luna-nav-tab is-active"></span>
+                      <span class="luna-nav-tab"></span>
+                      <span class="luna-nav-tab"></span>
+                    </span>
+                    <span class="luna-nav-dot"></span>
+                  </div>
+                </div>
+                <div class="bg-preset-meta">
+                  <span class="nav-layout-card-title text-[11px] font-sans font-medium truncate text-zinc-300">Top</span>
+                  <svg class="nav-layout-check hidden w-3.5 h-3.5 text-emerald-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"></path>
+                  </svg>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Pane 5: Studio Background -->
+          <div id="settingsStudioBackgroundSection" data-settings-pane="background" class="luna-settings-pane hidden space-y-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-medium text-zinc-200">Backdrop Preset</span>
+              <span id="studioBgSaveStatus" class="text-[11px] text-zinc-500 font-sans">Auto-saves on click</span>
+            </div>
+            <div id="studioBgLightNotice" class="luna-bg-light-notice hidden text-[11px] font-sans px-3 py-2 rounded-lg">
+              Light mode uses the clean Default Light backdrop automatically. Your Dark mode preset stays saved.
+            </div>
+            <div id="studioBackgroundGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5" role="radiogroup" aria-label="Studio background preset">
+            </div>
+          </div>
+
+          <!-- Pane 6: Updates -->
+          <div id="settingsUpdatesSection" data-settings-pane="updates" class="luna-settings-pane hidden space-y-3">
+            <div class="flex items-center justify-between gap-4 py-1">
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <span class="text-xs font-medium text-zinc-200">Version</span>
+                  <span id="settingsAppVersion" class="text-[11px] font-mono text-zinc-400">v2.0.3</span>
+                </div>
+                <p id="settingsUpdateStatusText" class="text-[11px] text-zinc-400 mt-1 truncate">Check GitHub releases for the latest build.</p>
+              </div>
+              <button type="button" id="btnCheckUpdates" onclick="checkForLunaUpdates(this)"
+                class="luna-btn-check-updates h-8 px-3.5 rounded-lg bg-white hover:bg-zinc-200 text-xs font-normal text-[#0d0d0d] inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer disabled:opacity-60">
+                <span id="checkUpdatesIcon" class="inline-flex items-center justify-center w-3.5 h-3.5 text-[#0d0d0d] shrink-0"><i data-lucide="arrow-down-to-line" stroke-width="1.8" class="w-3.5 h-3.5"></i></span>
+                <span id="checkUpdatesSpinner" class="hidden w-3 h-3 rounded-full border border-zinc-400 border-t-[#0d0d0d] animate-spin shrink-0" aria-hidden="true"></span>
+                <span id="checkUpdatesLabel">Check for Updates</span>
+              </button>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  </section>
 
   <!-- Workspace confirmation modal -->
   <div id="workspaceConfirmModal"

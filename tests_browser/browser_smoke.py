@@ -72,6 +72,8 @@ class BrowserSmokeTest(unittest.TestCase):
             "transcribe_provider": "groq",
             "clip_language": "id",
             "studio_background": studio_bg,
+            "nav_layout": "side",
+            "ui_theme": "dark",
             "openai_api_key": "",
             "openai_api_key_set": has_openai,
             "has_openai_api_key": has_openai,
@@ -123,8 +125,21 @@ class BrowserSmokeTest(unittest.TestCase):
         self.page.wait_for_function("typeof triggerAction === 'function' && typeof saveSettings === 'function'")
 
     def _pick_ai_clips(self):
-        self.page.click("#tabBtnClipper")
+        self.page.click("#heroModeTabClipper")
         expect(self.page.locator("#drawer-ai-clip")).to_be_visible()
+
+    def _open_settings(self, category=None, wait_for_get=False):
+        if wait_for_get:
+            with self.page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "GET"):
+                self.page.click("#sbNavSettings")
+        else:
+            self.page.click("#sbNavSettings")
+        expect(self.page.locator("#section-settings")).to_be_visible(timeout=5000)
+        if category:
+            self.page.click(f"#section-settings [data-settings-nav='{category}']")
+
+    def _close_settings(self):
+        self.page.click("#btnCloseSettingsModal")
 
     def _start_job(self):
         self._open()
@@ -142,9 +157,8 @@ class BrowserSmokeTest(unittest.TestCase):
 
     def test_settings_save_writes_env(self):
         self._open()
-        # Opening the tab reloads settings into the form, so change it after that lands.
-        with self.page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "GET"):
-            self.page.click("#btnNavSettings")
+        # Opening the modal reloads settings into the form, so change it after that lands.
+        self._open_settings(wait_for_get=True)
         expect(self.page.locator("#transcribeTrigger")).to_be_visible(timeout=5000)
         self.page.click("#transcribeTrigger")
         self.page.click("#transcribeMenu [data-value='gemini']")
@@ -190,17 +204,16 @@ class BrowserSmokeTest(unittest.TestCase):
         self._stub_settings(has_gemini=False, has_groq=False)
         self.page.route("**/api/settings/test-key", lambda r: r.fulfill(json={"valid": True, "message": "OK"}))
         self._open()
-        self.page.click("#btnNavSettings")
-        expect(self.page.locator("#section-settings")).to_be_visible(timeout=5000)
+        self._open_settings()
         self.page.fill("#inputGemini", "AIzaSyTestAutoSave1234")
         # Attempting to leave Settings while dirty must stay on Settings and warn
-        self.page.click("#tabBtnStudio")
+        self._close_settings()
         expect(self.page.locator("#section-settings")).to_be_visible()
         expect(self.page.locator("#toastMessage")).to_contain_text("Save or cancel")
         # Valid Test Connection auto-saves key and unlocks navigation
         self.page.locator("button:has-text('Test Connection')").first.click()
         expect(self.page.locator("#inputGemini")).to_be_disabled(timeout=5000)
-        self.page.click("#tabBtnStudio")
+        self._close_settings()
         expect(self.page.locator("#section-settings")).to_be_hidden(timeout=5000)
         self.assertEqual(self.errors, [])
 
@@ -221,7 +234,7 @@ class BrowserSmokeTest(unittest.TestCase):
 
         self.page.route("**/api/system/check-update", handle_check)
         self._open()
-        self.page.click("#btnNavSettings")
+        self._open_settings(category="updates")
         expect(self.page.locator("#btnCheckUpdates")).to_be_visible(timeout=5000)
         # Update Available state
         self.page.click("#btnCheckUpdates")
@@ -240,14 +253,14 @@ class BrowserSmokeTest(unittest.TestCase):
 
     def test_qa4_studio_background_preset_autosaves_without_leave_guard(self):
         self._open()
-        self.page.click("#btnNavSettings")
+        self._open_settings(category="background")
         card = self.page.locator("#studioBackgroundGrid [data-bg-option='crimson-horizon']")
         expect(card).to_be_visible(timeout=5000)
         with self.page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST"):
             card.click()
         expect(self.page.locator("#studioBackgroundContainer")).to_have_attribute("data-bg-id", "crimson-horizon")
         # Auto-saved preset must not block leaving Settings
-        self.page.click("#tabBtnStudio")
+        self._close_settings()
         expect(self.page.locator("#section-settings")).to_be_hidden(timeout=5000)
         # Preset must persist across a full page reload from backend settings
         self.page.reload(wait_until="domcontentloaded")
@@ -271,7 +284,7 @@ class BrowserSmokeTest(unittest.TestCase):
         expect(self.page.locator("#faceDetectDropdownBtn")).to_be_disabled()
         # YouTube Shorts URL switches back to Studio Downloader and disables Shorts-locked items
         self.page.fill("#mainUrlInput", "https://www.youtube.com/shorts/abcdefghijk")
-        expect(self.page.locator("#tabBtnStudio")).to_have_attribute("aria-selected", "true", timeout=5000)
+        expect(self.page.locator("#heroModeTabStudio")).to_have_attribute("aria-selected", "true", timeout=5000)
         self.assertEqual(self.errors, [])
 
     def test_qa6_workspace_projects_tab_and_trimmer_segment_alignment(self):
@@ -294,12 +307,12 @@ class BrowserSmokeTest(unittest.TestCase):
         }))
         self._open()
         # Workspace tab renders mocked project without page errors
-        self.page.click("#tabBtnVault")
+        self.page.click("#sbNavVault")
         expect(self.page.locator("#section-vault")).to_be_visible(timeout=5000)
         expect(self.page.locator("#vault-proj-card-proj_qa6")).to_be_visible(timeout=5000)
         expect(self.page.locator("#vault-proj-card-proj_qa6")).to_contain_text("Workspace QA 01")
         # Return to Studio, switch to Video Trimmer, add extra segment, and verify alignment after ratio change
-        self.page.click("#tabBtnStudio")
+        self.page.click("#sbNavCreate")
         expect(self.page.locator("#section-vault")).to_be_hidden(timeout=5000)
         self.page.click("#subFeatureDropdownBtn")
         self.page.click("#subFeatureMenu .sub-menu-item[data-sub='type_yt_clip']")
@@ -354,7 +367,7 @@ class BrowserSmokeTest(unittest.TestCase):
 
         # Switching to Reels in Studio (or pasting an Instagram link) opens Video MP4 + Audio MP3 options
         self.page.fill("#mainUrlInput", "https://www.instagram.com/reel/DfV5ZbDId02/")
-        expect(self.page.locator("#tabBtnStudio")).to_have_attribute("aria-selected", "true", timeout=5000)
+        expect(self.page.locator("#heroModeTabStudio")).to_have_attribute("aria-selected", "true", timeout=5000)
         expect(self.page.locator("#platformSelectorWrap")).to_be_visible(timeout=5000)
         expect(self.page.locator("#currentPlatformLabel")).to_have_text("Reels", timeout=5000)
         expect(self.page.locator("#subChevron")).to_be_visible(timeout=5000)
@@ -393,7 +406,7 @@ class BrowserSmokeTest(unittest.TestCase):
         btn_history = self.page.evaluate("window.__clipperBtnHistory")
         self.assertIsInstance(btn_history, list)
         self.assertNotIn("Download", btn_history)
-        expect(self.page.locator("#tabBtnClipper")).to_have_attribute("aria-selected", "true", timeout=5000)
+        expect(self.page.locator("#heroModeTabClipper")).to_have_attribute("aria-selected", "true", timeout=5000)
         expect(self.page.locator("#platformSelectorWrap")).to_be_hidden(timeout=5000)
         expect(self.page.locator("#drawer-ai-clip")).to_be_visible(timeout=5000)
         expect(self.page.locator("#mainBtnText")).to_have_text("Generate", timeout=5000)

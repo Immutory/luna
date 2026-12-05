@@ -16,14 +16,13 @@ import math
 import re
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .config import clip_language as cfg_clip_language, llm_provider, normalize_clip_language
 from .llm import GeminiFallbackExhaustedError, call_llm
 from .local_scorer import _extract_focus_terms, score_segments_locally
 from .text_boundaries import (
     detect_content_type,
-    group_utterances,
     refine_clip_segment_bounds,
     segment_topics_texttiling,
 )

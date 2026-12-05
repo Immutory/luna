@@ -5,7 +5,7 @@ const LUNA_DEFAULT_STUDIO_BG = 'obsidian';
 const LUNA_STUDIO_BACKGROUNDS = [
   {
     id: 'obsidian',
-    name: 'Obsidian',
+    name: 'Default Dark',
     badge: 'Default',
     type: 'obsidian',
     css: '#0d0d0d',
@@ -132,8 +132,12 @@ window.getActiveStudioBackground = function () {
   return __activeStudioBackgroundId;
 };
 
+function __isLightThemeActive() {
+  return document.documentElement.getAttribute('data-theme') === 'light';
+}
+
 function __isWebGLBackgroundActive() {
-  return __activeStudioBackgroundId === 'lunar-waves';
+  return !__isLightThemeActive() && __activeStudioBackgroundId === 'lunar-waves';
 }
 
 (function installUnicornWebGLShim() {
@@ -398,6 +402,23 @@ window.applyStudioBackground = function (bgId, options) {
     bgContainer.setAttribute('data-bg-type', preset.type);
   }
 
+  if (__isLightThemeActive()) {
+    window.pauseUnicornStudio();
+    if (usNode) {
+      usNode.style.display = 'none';
+    }
+    if (curtainsCanvas) {
+      curtainsCanvas.style.opacity = '0';
+      curtainsCanvas.style.visibility = 'hidden';
+      curtainsCanvas.style.display = 'none';
+    }
+    if (cssLayer) {
+      cssLayer.style.background = '#f5f5f5';
+      cssLayer.style.opacity = '1';
+    }
+    return preset;
+  }
+
   if (preset.type === 'webgl') {
     if (cssLayer) {
       cssLayer.style.background = '#000000';
@@ -432,6 +453,10 @@ window.applyStudioBackground = function (bgId, options) {
   }
 
   return preset;
+};
+
+window.syncStudioBackgroundForTheme = function () {
+  return window.applyStudioBackground(__activeStudioBackgroundId, { persistCache: false });
 };
 
 window.addEventListener('resize', function () {
@@ -508,7 +533,7 @@ const GUIDE_DOCS_ORDER = [
     id: 'studio',
     label: 'Luna Studio',
     title: 'Luna Studio',
-    subtitle: 'Non-destructive Full Video Studio and AI Clipper Studio — timeline cuts, speed curves, reframing, color grading, multi-layer audio, and GPU-accelerated export.',
+    subtitle: 'Non-destructive Full Video Studio and AI Clipper Studio: timeline cuts, speed curves, reframing, color grading, multi-layer audio, and GPU-accelerated export.',
   },
   {
     id: 'setup',
@@ -965,7 +990,7 @@ const GUIDE_WORKFLOWS = {
           {
             tag: 'Studio',
             title: 'Input Link & Exact Timestamp Ranges',
-            detail: 'Select Video Trimmer mode when you already know the exact timestamps to extract — uses zero AI quota and requires no API keys.',
+            detail: 'Select Video Trimmer mode when you already know the exact timestamps to extract: uses zero AI quota and requires no API keys.',
             points: [
               '<strong>Multi-Segment Queue:</strong> Add between 1 and 20 start/end timestamp ranges in a single job.',
               '<strong>Aspect Ratio Framing:</strong> Pick Original, 9:16, 3:4, or 1:1 crop to apply uniformly across every trimmed cut.',
@@ -1330,7 +1355,8 @@ function drawGuideFlowConnectors(canvas) {
     path.setAttribute('stroke-linecap', 'round');
 
     if (edge.style === 'dashed') {
-      path.setAttribute('stroke', 'rgba(163, 163, 163, 0.85)');
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      path.setAttribute('stroke', isLight ? 'rgba(115, 115, 115, 0.8)' : 'rgba(163, 163, 163, 0.85)');
       path.setAttribute('stroke-dasharray', '4 3');
       path.setAttribute('marker-end', `url(#${dashedId})`);
       svg.appendChild(path);
@@ -1339,8 +1365,8 @@ function drawGuideFlowConnectors(canvas) {
       dot.setAttribute('cx', pts[0][0]);
       dot.setAttribute('cy', pts[0][1]);
       dot.setAttribute('r', '2.5');
-      dot.setAttribute('fill', '#0b0b0b');
-      dot.setAttribute('stroke', '#a3a3a3');
+      dot.setAttribute('fill', isLight ? '#ffffff' : '#0b0b0b');
+      dot.setAttribute('stroke', isLight ? '#737373' : '#a3a3a3');
       dot.setAttribute('stroke-width', '1.3');
       svg.appendChild(dot);
     } else {
@@ -1469,8 +1495,26 @@ function initGuideWorkflows() {
   Object.keys(GUIDE_WORKFLOWS).forEach(plat => renderGuideWorkflow(plat));
 }
 
+window.syncGuideAsidePosition = function () {
+  const section = document.getElementById('section-guide');
+  const aside = document.getElementById('lunaGuideAside');
+  const spacer = document.getElementById('lunaGuideSpacer');
+  if (!section || !aside || !spacer || section.classList.contains('hidden')) return;
+  const spacerStyle = window.getComputedStyle(spacer);
+  if (spacerStyle.display === 'none') {
+    aside.style.left = '';
+    aside.style.width = '';
+    return;
+  }
+  const scale = typeof window.__getLunaUiScale === 'function' ? window.__getLunaUiScale() : 1;
+  const sr = spacer.getBoundingClientRect();
+  aside.style.left = `${(sr.left / (scale || 1)).toFixed(2)}px`;
+  aside.style.width = `${(sr.width / (scale || 1)).toFixed(2)}px`;
+};
+
 window.addEventListener('resize', () => {
   requestAnimationFrame(redrawVisibleGuideFlows);
+  requestAnimationFrame(() => window.syncGuideAsidePosition());
 });
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1565,6 +1609,9 @@ function switchGuideTab(tabId, btn, shouldScroll = false, options = {}) {
   }
   updateGuidePager(tabId);
   requestAnimationFrame(redrawVisibleGuideFlows);
+  requestAnimationFrame(() => {
+    if (typeof window.syncGuideAsidePosition === 'function') window.syncGuideAsidePosition();
+  });
   if (shouldScroll) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1593,6 +1640,9 @@ function initGuidePill() {
     }
   }
   requestAnimationFrame(redrawVisibleGuideFlows);
+  requestAnimationFrame(() => {
+    if (typeof window.syncGuideAsidePosition === 'function') window.syncGuideAsidePosition();
+  });
 }
 
 function toggleTaskRow(btn) {

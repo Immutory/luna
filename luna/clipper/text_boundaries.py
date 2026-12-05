@@ -1,5 +1,7 @@
-# SPDX-License-Identifier: MIT
-# This file is part of Luna's clip pipeline.
+# Copyright (C) 2026 Miqdad
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# This file is part of Luna. See LICENSE and NOTICE at the repository root.
 
 """Pure-Python linguistic boundary guards, utterance helpers, and lightweight topic segmentation.
 

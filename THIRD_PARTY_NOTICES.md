@@ -6,7 +6,7 @@ licenses that ship with it.
 
 ## Clip pipeline (MIT)
 
-`luna/clipper/` contains code based on [AI-Youtube-Shorts-Generator](https://github.com/Anil-matcha/AI-Youtube-Shorts-Generator) by Anil Chandra Naidu Matcha. The upstream repository distributes that code under the MIT License. Its copyright and permission notice are preserved in [`luna/clipper/LICENSE`](luna/clipper/LICENSE), and each file in that directory carries an `SPDX-License-Identifier: MIT` header, except `highlights.py`.
+`luna/clipper/` contains code based on [AI-Youtube-Shorts-Generator](https://github.com/Anil-matcha/AI-Youtube-Shorts-Generator) by Anil Chandra Naidu Matcha. The upstream repository distributes that code under the MIT License. Its copyright and permission notice are preserved in [`luna/clipper/LICENSE`](luna/clipper/LICENSE), and each file in that directory carries an `SPDX-License-Identifier: MIT` header, except the Luna-original files listed below (`highlights.py`, `fast_http.py`, `local_scorer.py`, and `text_boundaries.py`).
 
 Luna contributors have changed this code. They moved it from `AI-Clipper/shorts_generator/` to `luna/clipper/`, removed the MuAPI and CLI backends, and added `subtitles.py`. These changes do not alter the upstream copyright or license, and Luna makes no ownership claim over the upstream code. The MIT copyright notice names the upstream author and has not been edited.
 
@@ -16,7 +16,7 @@ MIT is compatible with the AGPL: the combined work is distributed under AGPL-3.0
 
 ## Luna original code (AGPL-3.0-or-later)
 
-Everything outside `luna/clipper/`, plus `luna/clipper/highlights.py`, is Copyright (C) 2026 Miqdad Badjuber and licensed under the GNU Affero General Public License, version 3 or later. Source files carry an `SPDX-License-Identifier: AGPL-3.0-or-later` header. The AGPL requires anyone who distributes a modified version, or lets others use one over a network, to offer the corresponding source under the same license.
+Everything outside `luna/clipper/`, plus `luna/clipper/highlights.py`, `luna/clipper/fast_http.py`, `luna/clipper/local_scorer.py`, and `luna/clipper/text_boundaries.py`, is Copyright (C) 2026 Miqdad Badjuber and licensed under the GNU Affero General Public License, version 3 or later. Source files carry an `SPDX-License-Identifier: AGPL-3.0-or-later` header. The AGPL requires anyone who distributes a modified version, or lets others use one over a network, to offer the corresponding source under the same license.
 
 The license does not grant trademark rights. The Luna name and logo remain with the project and may not be used to promote a modified version or to suggest endorsement.
 
@@ -26,7 +26,7 @@ Dependencies are installed from `requirements.txt` under their own licenses, and
 
 `luna/clipper/models/face_detection_yunet_2023mar.onnx` is the YuNet face detection model from [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), distributed under the MIT License. Luna uses it locally with OpenCV `FaceDetectorYN` for vertical reframe face tracking.
 
-`luna/assets/fonts/` bundles four static display and sans-serif font files (`Anton-Regular.ttf`, `BebasNeue-Regular.ttf`, `Poppins-Bold.ttf`, `Poppins-ExtraBold.ttf`) from [Google Fonts](https://github.com/google/fonts), distributed under the SIL Open Font License 1.1 (`OFL-1.1`). Luna passes this directory to FFmpeg `libass` (`fontsdir`) for consistent Studio subtitle rendering across platforms.
+`luna/assets/fonts/` bundles six static display and sans-serif font files (`Anton-Regular.ttf`, `BebasNeue-Regular.ttf`, `Montserrat-Regular.ttf`, `Montserrat-Bold.ttf`, `Poppins-Bold.ttf`, `Poppins-ExtraBold.ttf`) from [Google Fonts](https://github.com/google/fonts), distributed under the SIL Open Font License 1.1 (`OFL-1.1`). Luna passes this directory to FFmpeg `libass` (`fontsdir`) for consistent Studio subtitle rendering across platforms.
 
 ## UI, agent skills, and frontend libraries
 

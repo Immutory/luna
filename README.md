@@ -22,7 +22,7 @@
 
 ---
 
-**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok, organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna uses YouTube captions first (or transcribes audio via Groq Whisper, Gemini, ElevenLabs Scribe, or local Faster-Whisper), ranks highlights with Gemini or any OpenAI-compatible model, and renders vertical or widescreen clips locally with FFmpeg.
+**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok, organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna works completely offline using YouTube captions and local scoring (`Local (No API Key)` + `Auto (YouTube Captions First)`), or connects to cloud models (Gemini, OpenAI-compatible chat models, Groq Whisper, ElevenLabs Scribe) and renders vertical or widescreen clips locally with FFmpeg.
 
 <p align="center">
   <img src="luna/assets/screenshots/luna-home.png" alt="Luna home screen with YouTube Full HD Video downloader controls" width="100%" />
@@ -146,7 +146,7 @@ Inside a container, the Settings folder picker and Open Folder button cannot rea
 
 ## Update
 
-Open **Settings > Check for Updates** to update directly inside Luna. It works for both Git clones and archive installs, installs updated dependencies when `requirements.txt` changes, restarts the server in place in the same terminal, and keeps your `.env`, `cookies.txt`, and media untouched.
+Open **Settings > Updates > Check for Updates** to check and apply updates directly inside Luna (with expandable release notes). It works for both Git clones and archive installs, installs updated dependencies when `requirements.txt` changes, restarts the server in place in the same terminal, and keeps your `.env`, `cookies.txt`, and media untouched.
 
 You can also update from a terminal by re-running the install command above, or running `git pull` followed by `install.ps1` or `./install.sh` when dependencies change.
 
@@ -155,15 +155,16 @@ You can also update from a terminal by re-running the install command above, or 
 | Feature | API keys | What it does |
 | --- | --- | --- |
 | Video & MP3 download | None | Downloads video or 320 kbps MP3 from YouTube, TikTok, and Instagram |
-| AI Short Clips | Gemini (or OpenAI-compatible) + Groq (or Gemini, ElevenLabs) | Picks viral moments and renders 9:16, 1:1, 3:4, or 16:9 clips with optional face tracking |
-| Full Video Studio | None | Non-destructive NLE for downloaded videos: multi-block timeline cuts, Auto Cut Silence, 2D Speed Curve, reframing, 6 Looks + Adjust, Smart Audio, multi-layer audio, and GPU-accelerated export |
-| AI Clipper Studio | None | Edits AI-generated clips locally with Selene subtitles, inline transcript editing, background music, and non-destructive MP4 export |
-| Manual Video Trimmer | None | Cuts exact timestamp ranges without AI |
-| Workspace | None | Organizes, previews, renames, and manages local downloads and clips |
+| AI Short Clips | Optional (Zero-API offline default, or Gemini / OpenAI-compatible + Groq / ElevenLabs) | Picks viral moments and renders `9:16`, `1:1`, `3:4`, or `16:9` clips (`3-15` clips, Auto or Custom duration) with Face Track, Dual Split, Gaming Split, and Screencast Blur |
+| Full Video Studio | None | Non-destructive NLE for downloaded videos: multi-block timeline cuts, Auto Cut Silence, 2D Speed Curve, aspect ratio reframing, 6 Looks + Adjust, Smart Audio, multi-layer audio, and GPU-accelerated export |
+| AI Clipper Studio | None | Edits AI-generated clips locally with 6 subtitle styles (Selene, Amber Karaoke, Crisp Clean, Pill Box, Condensed Impact, Word Focus), subtitle translation, Check Frame preview, background music slice picker, Multi-Ratio batch export, and non-destructive MP4 export |
+| Manual Video Trimmer | None | Cuts exact timestamp ranges (`1-20` segments) without AI |
+| Workspace | None | Organizes, previews, searches, bulk-selects, renames, and manages local downloads and clips |
+| Interface & Settings | None | Full Light and Dark themes, Side Navigation (default drawer with Recent Workspaces) or Top Pill Bar, 6-tab Settings modal with interactive Media Storage donut breakdown, and Dark Studio background presets (`Default Dark` + static/motion presets) |
 | Local Whisper transcription | None for transcription | Install `requirements-whisper.txt` and set `LOCAL_TRANSCRIBE_PROVIDER=whisper` |
 | Cookies for restricted videos | None | Optional upload in Settings for age- or login-gated sources (`cookies.txt`) |
 
-API keys are required for AI Short Clips only. Add your keys in Settings with no file to edit; only the audio or transcript needed for clipping is sent to your chosen provider, and you should never commit `.env` or `cookies.txt`.
+API keys are optional even for AI Short Clips thanks to Zero-API offline scoring and YouTube caption extraction. Add cloud keys in **Settings > AI Providers** only when you want LLM ranking or cloud transcription (`OpenAI-compatible` auto-loads available chat models from any base URL); only the audio or transcript needed for clipping is sent to your chosen provider, and you should never commit `.env` or `cookies.txt`.
 
 ## AI agents (MCP)
 
@@ -202,7 +203,7 @@ Without Docker, launch with `.\start.bat`, `./start.sh`, or `npm start`. With Do
 No. Video downloads, 320 kbps MP3 extraction, and Manual Video Trimmer work with zero API keys.
 
 **Which AI providers are supported?**
-Fresh setups default to Gemini for clip analysis and Groq Whisper for audio transcription. You can switch clip analysis to any OpenAI-compatible endpoint, and transcription to Gemini, ElevenLabs Scribe, or local Faster-Whisper, in Settings at any time.
+Fresh setups support Zero-API offline clipping out of the box (`Local (No API Key)` for scoring + `Auto (YouTube Captions First)` for captions). When cloud keys are configured, Luna supports Gemini (`3.8/3.7/3.6/3.5`) or any OpenAI-compatible endpoint (auto-loading `/models` dynamically), and transcription via Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper. All provider, theme, and navigation layout preferences persist in `.env`.
 
 **Where are my files stored?**
 Temporary downloads go to `output/`. Workspace uses `MEDIA_STORAGE_DIR` when set, defaulting to `D:\Luna-Media` on Windows and `output/` on macOS and Linux.
@@ -244,4 +245,4 @@ Want to contribute? Open an [issue](https://github.com/miqdadbadjuber/luna/issue
 
 Luna is licensed under [AGPL-3.0-or-later](LICENSE). Copyright (C) 2026 Miqdad Badjuber. You may run, modify, and distribute it, provided you share source under the same license and keep copyright and license notices intact.
 
-`luna/clipper/` keeps its upstream MIT License at [`luna/clipper/LICENSE`](luna/clipper/LICENSE); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution. Commercial licensing without AGPL terms is available on request through the repository issue tracker.
+`luna/clipper/` keeps its upstream MIT License at [`luna/clipper/LICENSE`](luna/clipper/LICENSE) for the original clip-pipeline files (`highlights.py`, `fast_http.py`, `local_scorer.py`, and `text_boundaries.py` are Luna original code under AGPL-3.0-or-later); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full attribution. Commercial licensing without AGPL terms is available on request through the repository issue tracker.

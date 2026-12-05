@@ -67,13 +67,17 @@ from .clipper.config import (
     elevenlabs_base_url,
     elevenlabs_stt_model,
     llm_provider,
+    nav_layout,
     normalize_clip_language,
+    normalize_nav_layout,
     normalize_studio_background,
+    normalize_ui_theme,
     openai_base_url,
     openai_model,
     studio_background,
     transcribe_provider,
     transcribe_provider_label,
+    ui_theme,
 )
 from .clipper.downloader import (
     CLIPPER_FORMAT_SORT,
@@ -3546,6 +3550,8 @@ class SettingsUpdateRequest(BaseModel):
     transcribe_provider: Optional[str] = None
     clip_language: Optional[str] = None
     studio_background: Optional[str] = None
+    nav_layout: Optional[str] = None
+    ui_theme: Optional[str] = None
     openai_api_key: Optional[str] = None
     openai_base_url: Optional[str] = None
     openai_model: Optional[str] = None
@@ -3614,6 +3620,8 @@ async def api_get_settings():
         "transcribe_provider": transcribe_provider(),
         "clip_language": clip_language(),
         "studio_background": studio_background(),
+        "nav_layout": nav_layout(),
+        "ui_theme": ui_theme(),
         # Secrets are never echoed back; only a hint plus a configured flag.
         "openai_api_key": _mask_key(openai_key),
         "openai_api_key_set": bool(openai_key.strip()),
@@ -3669,6 +3677,16 @@ async def api_save_settings(req: SettingsUpdateRequest):
         if not normalized_bg:
             raise HTTPException(status_code=400, detail="Unsupported studio background preset")
         updates["STUDIO_BACKGROUND"] = normalized_bg
+    if req.nav_layout is not None:
+        normalized_nav = normalize_nav_layout(req.nav_layout)
+        if not normalized_nav:
+            raise HTTPException(status_code=400, detail="Unsupported navigation layout")
+        updates["LUNA_NAV_LAYOUT"] = normalized_nav
+    if req.ui_theme is not None:
+        normalized_theme = normalize_ui_theme(req.ui_theme)
+        if not normalized_theme:
+            raise HTTPException(status_code=400, detail="Unsupported UI theme")
+        updates["LUNA_UI_THEME"] = normalized_theme
     if req.openai_base_url is not None and req.openai_base_url.strip():
         if not req.openai_base_url.strip().startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="Base URL must start with http:// or https://")
