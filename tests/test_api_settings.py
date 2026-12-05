@@ -199,8 +199,22 @@ class TestApiSettings(unittest.TestCase):
         self.assertIsInstance(data["opencv"], bool)
         self.assertIsInstance(data["storage"], bool)
         self.assertIsInstance(data["ytdlp"], str)
-        self.assertEqual(set(data["cookies"].keys()), {"exists", "name", "size"})
+        self.assertEqual(
+            set(data["cookies"].keys()),
+            {
+                "exists",
+                "name",
+                "size",
+                "valid_format",
+                "has_youtube_auth",
+                "youtube_auth_expired",
+                "status",
+            },
+        )
         self.assertIsInstance(data["cookies"]["exists"], bool)
+        self.assertIsInstance(data["cookies"]["valid_format"], bool)
+        self.assertIsInstance(data["cookies"]["has_youtube_auth"], bool)
+        self.assertIsInstance(data["cookies"]["youtube_auth_expired"], bool)
 
     def test_upload_cookies_happy_path_and_validation_errors(self):
         sample = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ttest_val\n"

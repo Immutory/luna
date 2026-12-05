@@ -20,6 +20,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from ..cookies import youtube_cookie_file
 from .clipper import _run_ffmpeg
 from .text_boundaries import is_sentence_ending_token
 from .config import (
@@ -1072,7 +1073,7 @@ def _try_fetch_native_youtube_subtitles(
                 # Match any original spoken auto-caption (*-orig) first so foreign videos never pull machine-translated ID.
                 sub_langs = [".*-orig", "en-orig", "id-orig", "en", "id"]
 
-            cookie_file = os.path.join(ROOT_DIR, "cookies.txt")
+            cookie_file = youtube_cookie_file(os.path.join(ROOT_DIR, "cookies.txt"))
             for sub_attempt, fmt_pref in enumerate(("json3/vtt", "vtt")):
                 ydl_sub_opts = {
                     "skip_download": True,
@@ -1088,7 +1089,7 @@ def _try_fetch_native_youtube_subtitles(
                     "no_warnings": True,
                     "ignoreerrors": True,
                 }
-                if os.path.exists(cookie_file) and os.path.getsize(cookie_file) > 0:
+                if cookie_file:
                     ydl_sub_opts["cookiefile"] = cookie_file
 
                 print(

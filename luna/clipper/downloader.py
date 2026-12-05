@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
+from ..cookies import run_ydl_with_cookie_fallback, youtube_cookie_file
 from .config import ROOT_DIR, local_output_dir
 from .fast_http import create_youtube_dl
 
@@ -452,8 +453,8 @@ def _normalize_playlist_info(info: Dict) -> Dict:
 
 
 def _apply_clip_cookie_opt(ydl_opts: Dict) -> None:
-    cookie_file = os.path.join(ROOT_DIR, "cookies.txt")
-    if os.path.exists(cookie_file) and os.path.getsize(cookie_file) > 0:
+    cookie_file = youtube_cookie_file(os.path.join(ROOT_DIR, "cookies.txt"))
+    if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
 
 
@@ -524,25 +525,29 @@ def download_youtube_local(
     if progress_hook:
         ydl_opts["progress_hooks"] = [progress_hook]
 
-    with create_youtube_dl(ydl_opts, ytdlp_mod=yt_dlp) as ydl:
-        info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
-        populated = _populate_download_info(info)
-        sidecar_path = _save_download_info_sidecar(download_dir, populated)
-        # prepare_filename can disagree with where yt-dlp actually wrote the
-        # merged file; trust requested_downloads when it points at a real file.
-        requested = info.get("requested_downloads") or []
-        path = ""
-        if requested and isinstance(requested[0], dict):
-            path = str(requested[0].get("filepath") or "")
-        if not path or not os.path.exists(path):
-            path = ydl.prepare_filename(info)
-        # merge_output_format may rename the extension after merge
-        if not os.path.exists(path):
-            stem, _ = os.path.splitext(path)
-            for ext in (".mp4", ".mkv", ".webm"):
-                if os.path.exists(stem + ext):
-                    path = stem + ext
-                    break
+    def _run_dl(cur_opts: Dict) -> Tuple[Optional[str], str]:
+        with create_youtube_dl(cur_opts, ytdlp_mod=yt_dlp) as ydl:
+            info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
+            populated = _populate_download_info(info)
+            saved_sidecar = _save_download_info_sidecar(download_dir, populated)
+            # prepare_filename can disagree with where yt-dlp actually wrote the
+            # merged file; trust requested_downloads when it points at a real file.
+            requested = info.get("requested_downloads") or []
+            dl_path = ""
+            if requested and isinstance(requested[0], dict):
+                dl_path = str(requested[0].get("filepath") or "")
+            if not dl_path or not os.path.exists(dl_path):
+                dl_path = ydl.prepare_filename(info)
+            # merge_output_format may rename the extension after merge
+            if not os.path.exists(dl_path):
+                stem, _ = os.path.splitext(dl_path)
+                for ext in (".mp4", ".mkv", ".webm"):
+                    if os.path.exists(stem + ext):
+                        dl_path = stem + ext
+                        break
+            return saved_sidecar, dl_path
+
+    sidecar_path, path = run_ydl_with_cookie_fallback(ydl_opts, _run_dl)
 
     if use_shared_cache and path and os.path.exists(path):
         protected = {os.path.abspath(path)}
@@ -569,11 +574,14 @@ def probe_youtube_metadata(video_url: str) -> Dict:
         **YTDLP_DOWNLOAD_TUNING,
     }
     _apply_clip_cookie_opt(ydl_opts)
-    with create_youtube_dl(ydl_opts, ytdlp_mod=yt_dlp) as ydl:
-        info = _normalize_playlist_info(ydl.extract_info(video_url, download=False))
-        populated = _populate_download_info(info)
-        _save_download_info_sidecar(shared_video_cache_dir(), populated)
-        return populated
+    def _probe(cur_opts: Dict) -> Dict:
+        with create_youtube_dl(cur_opts, ytdlp_mod=yt_dlp) as ydl:
+            info = _normalize_playlist_info(ydl.extract_info(video_url, download=False))
+            populated = _populate_download_info(info)
+            _save_download_info_sidecar(shared_video_cache_dir(), populated)
+            return populated
+
+    return run_ydl_with_cookie_fallback(ydl_opts, _probe)
 
 
 def download_audio_only(
@@ -618,20 +626,23 @@ def download_audio_only(
         ydl_opts["progress_hooks"] = [progress_hook]
 
     print(f"[download/audio] fetching audio stream -> {out_dir}/", flush=True)
-    with create_youtube_dl(ydl_opts, ytdlp_mod=yt_dlp) as ydl:
-        info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
-        _populate_download_info(info)
-        requested = info.get("requested_downloads") or []
-        path = str(requested[0].get("filepath") or "") if requested and isinstance(requested[0], dict) else ""
-        if not path or not os.path.exists(path):
-            path = ydl.prepare_filename(info)
-        if not os.path.exists(path) and video_id:
-            for ext in (".m4a", ".webm", ".opus", ".ogg", ".mp3", ".mp4"):
-                cand = os.path.join(out_dir, f"source_{video_id}_audio{ext}")
-                if os.path.exists(cand):
-                    path = cand
-                    break
-    return path
+    def _run_audio(cur_opts: Dict) -> str:
+        with create_youtube_dl(cur_opts, ytdlp_mod=yt_dlp) as ydl:
+            info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
+            _populate_download_info(info)
+            requested = info.get("requested_downloads") or []
+            dl_path = str(requested[0].get("filepath") or "") if requested and isinstance(requested[0], dict) else ""
+            if not dl_path or not os.path.exists(dl_path):
+                dl_path = ydl.prepare_filename(info)
+            if not os.path.exists(dl_path) and video_id:
+                for ext in (".m4a", ".webm", ".opus", ".ogg", ".mp3", ".mp4"):
+                    cand = os.path.join(out_dir, f"source_{video_id}_audio{ext}")
+                    if os.path.exists(cand):
+                        dl_path = cand
+                        break
+            return dl_path
+
+    return run_ydl_with_cookie_fallback(ydl_opts, _run_audio)
 
 
 def merge_clip_ranges(
@@ -783,15 +794,21 @@ def download_clip_sections(
 
     # Extract manifest + deciphered stream URLs ONCE instead of repeating webpage + JS challenge per section.
     raw_info: Optional[Dict] = None
-    try:
-        with create_youtube_dl(base_opts, ytdlp_mod=yt_dlp) as ydl_meta:
+
+    def _extract_meta(cur_opts: Dict) -> Optional[Dict]:
+        with create_youtube_dl(cur_opts, ytdlp_mod=yt_dlp) as ydl_meta:
             extracted = _normalize_playlist_info(ydl_meta.extract_info(video_url, download=False))
             if isinstance(extracted, dict) and (extracted.get("formats") or extracted.get("url")):
                 if not _LAST_DOWNLOAD_INFO:
                     _populate_download_info(extracted)
-                raw_info = copy.deepcopy(extracted)
-                raw_info.pop("requested_formats", None)
-                raw_info.pop("requested_downloads", None)
+                copied = copy.deepcopy(extracted)
+                copied.pop("requested_formats", None)
+                copied.pop("requested_downloads", None)
+                return copied
+        return None
+
+    try:
+        raw_info = run_ydl_with_cookie_fallback(base_opts, _extract_meta)
     except Exception as meta_err:
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("CANCELLED_BY_USER") from meta_err
@@ -900,10 +917,13 @@ def download_clip_sections(
                         os.remove(old_p)
                     except OSError:
                         pass
-            with create_youtube_dl(ydl_opts, ytdlp_mod=yt_dlp) as ydl:
-                info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
-                if not get_last_download_info():
-                    _populate_download_info(info)
+            def _extract_section(cur_opts: Dict) -> None:
+                with create_youtube_dl(cur_opts, ytdlp_mod=yt_dlp) as ydl:
+                    info = _normalize_playlist_info(ydl.extract_info(video_url, download=True))
+                    if not get_last_download_info():
+                        _populate_download_info(info)
+
+            run_ydl_with_cookie_fallback(ydl_opts, _extract_section)
             sec_path = _resolve_section_file(sec_stem)
 
         if cancel_event is not None and cancel_event.is_set():

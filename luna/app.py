@@ -87,6 +87,12 @@ from .clipper.downloader import (
     prune_video_cache,
 )
 from .clipper.highlights import clean_caption
+from .cookies import (
+    inspect_cookies_file,
+    is_age_restricted_error,
+    run_ydl_with_cookie_fallback,
+    youtube_cookie_file,
+)
 from .updater import (
     apply_update as run_app_update,
     check_for_updates as check_app_updates,
@@ -445,7 +451,10 @@ _NETWORK_ERROR_HINTS = (
 )
 
 
-def friendly_error_message(exc: BaseException) -> str:
+def friendly_error_message(
+    exc: BaseException,
+    cookie_info: Optional[Dict[str, Any]] = None,
+) -> str:
     """Translate a technical download/provider error into something the user can act on.
 
     yt-dlp reports things like "[Errno 2] No such file or directory: ...part-Frag7"
@@ -455,8 +464,40 @@ def friendly_error_message(exc: BaseException) -> str:
     text = raw.lower()
     if any(hint in text for hint in _NETWORK_ERROR_HINTS):
         return "The download was interrupted. Check your internet connection and try again."
-    if "sign in to confirm" in text or "not a bot" in text or "cookies" in text and "sign" in text:
-        return "YouTube asked this request to sign in. Upload cookies in Settings, then try again."
+    if is_age_restricted_error(exc):
+        info = cookie_info if cookie_info is not None else inspect_cookies_file(
+            os.path.join(BASE_DIR, "cookies.txt")
+        )
+        status = str(info.get("status") or "empty")
+        if status == "no_youtube_login":
+            return (
+                "This YouTube video is age-restricted (18+). Your cookies.txt has no "
+                "signed-in YouTube session; export cookies while logged into YouTube and "
+                "upload in Settings > System Status."
+            )
+        if status == "expired":
+            return (
+                "This YouTube video is age-restricted (18+), and your YouTube login "
+                "cookies have expired. Export fresh cookies while logged in and upload in "
+                "Settings > System Status."
+            )
+        if status == "ready":
+            return (
+                "This YouTube video is age-restricted (18+), and YouTube rejected the "
+                "current cookies.txt session. Re-export fresh cookies from a logged-in, "
+                "age-verified account in Settings > System Status."
+            )
+        return (
+            "This YouTube video is age-restricted (18+). Export valid Netscape cookies "
+            "while logged into an age-verified YouTube account and upload in Settings > "
+            "System Status."
+        )
+    if "sign in to confirm" in text or "not a bot" in text or ("cookies" in text and "sign" in text):
+        return (
+            "YouTube requested sign-in verification for this request. Normal public videos "
+            "usually work without cookies; if this link is restricted or IP-blocked, upload "
+            "a signed-in YouTube cookies.txt in Settings > System Status."
+        )
     if "private video" in text or "video unavailable" in text or "this video is unavailable" in text:
         return "This video is private, deleted, or blocked in your region."
     if "empty media response" in text:
@@ -554,8 +595,8 @@ def get_ytdl_base_opts(extra_opts=None):
         "format_sort": YOUTUBE_FORMAT_SORT,
         **YTDLP_DOWNLOAD_TUNING,
     }
-    cookie_file = os.path.join(BASE_DIR, "cookies.txt")
-    if os.path.exists(cookie_file) and os.path.getsize(cookie_file) > 0:
+    cookie_file = youtube_cookie_file(os.path.join(BASE_DIR, "cookies.txt"))
+    if cookie_file:
         opts["cookiefile"] = cookie_file
     if extra_opts:
         opts.update(extra_opts)
@@ -786,18 +827,22 @@ def download_youtube_video(
     if progress_hook:
         base_opts["progress_hooks"] = [progress_hook]
     opts = get_ytdl_base_opts(base_opts)
-    with create_youtube_dl(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        title = info.get("title", "video")
-        clean = sanitize_title(title)
-        for ext in ["mp4", "mkv", "webm"]:
-            candidate = os.path.join(output_dir, f"video.{ext}")
-            if os.path.exists(candidate):
-                dst = os.path.join(output_dir, f"{clean}.{ext}")
-                if os.path.exists(dst): os.remove(dst)
-                os.rename(candidate, dst)
-                return dst
-        return ydl.prepare_filename(info)
+
+    def _run_download(cur_opts):
+        with create_youtube_dl(cur_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            title = info.get("title", "video")
+            clean = sanitize_title(title)
+            for ext in ["mp4", "mkv", "webm"]:
+                candidate = os.path.join(output_dir, f"video.{ext}")
+                if os.path.exists(candidate):
+                    dst = os.path.join(output_dir, f"{clean}.{ext}")
+                    if os.path.exists(dst): os.remove(dst)
+                    os.rename(candidate, dst)
+                    return dst
+            return ydl.prepare_filename(info)
+
+    return run_ydl_with_cookie_fallback(opts, _run_download)
 
 
 def download_instagram_reels(url: str, output_dir: str, progress_hook: Optional[Callable] = None) -> str:
@@ -1005,12 +1050,17 @@ def download_mp3(
     if postprocessor_hook:
         base_opts["postprocessor_hooks"] = [postprocessor_hook]
     opts = get_ytdl_base_opts(base_opts)
-    with create_youtube_dl(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        title = info.get("title", "audio")
-        thumb_url = info.get("thumbnail") or ""
-        if not thumb_url and isinstance(info.get("thumbnails"), list) and info["thumbnails"]:
-            thumb_url = info["thumbnails"][-1].get("url") or ""
+
+    def _run_mp3(cur_opts):
+        with create_youtube_dl(cur_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            title = info.get("title", "audio")
+            thumb_url = info.get("thumbnail") or ""
+            if not thumb_url and isinstance(info.get("thumbnails"), list) and info["thumbnails"]:
+                thumb_url = info["thumbnails"][-1].get("url") or ""
+            return title, thumb_url
+
+    title, thumb_url = run_ydl_with_cookie_fallback(opts, _run_mp3)
     clean = sanitize_title(title)
     if meta_out is not None:
         meta_out["thumbnail_url"] = thumb_url
@@ -1593,8 +1643,12 @@ async def api_info(req: InfoRequest):
         opts["socket_timeout"] = 10 if platform in ("tiktok", "instagram") else 6
         if platform == "tiktok":
             opts["http_headers"] = _TIKTOK_BROWSER_HEADERS
-        with create_youtube_dl(opts) as ydl:
-            return ydl.extract_info(resolved_url, download=False)
+
+        def _fetch(cur_opts):
+            with create_youtube_dl(cur_opts) as ydl:
+                return ydl.extract_info(resolved_url, download=False)
+
+        return run_ydl_with_cookie_fallback(opts, _fetch)
 
     try:
         ydl_task = asyncio.to_thread(_extract_ydl)
@@ -1621,7 +1675,9 @@ async def api_info(req: InfoRequest):
             }
         detail = str(e)
         lowered = detail.lower()
-        if "empty media response" in lowered or "login" in lowered or "cookies" in lowered:
+        if platform in ("instagram", "tiktok") and (
+            "empty media response" in lowered or "login" in lowered or "cookies" in lowered
+        ):
             # Instagram/TikTok links are short-lived; an empty response usually means
             # the signed URL expired, not that the app is broken.
             warning = (
@@ -1660,8 +1716,11 @@ def _ytdlp_has_subtitles(url: str) -> Optional[bool]:
             "socket_timeout": 5,
             "extractor_args": {"youtube": {"player_skip": ["js"]}},
         })
-        with create_youtube_dl(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        def _fetch_subs(cur_opts):
+            with create_youtube_dl(cur_opts) as ydl:
+                return ydl.extract_info(url, download=False)
+
+        info = run_ydl_with_cookie_fallback(opts, _fetch_subs)
         if not isinstance(info, dict):
             return None
         return bool(info.get("subtitles") or info.get("automatic_captions"))
@@ -2786,10 +2845,14 @@ def _worker_process(job_id: str, req: ProcessRequest):
             if progress_hook:
                 base_opts["progress_hooks"] = [progress_hook]
             opts = get_ytdl_base_opts(base_opts)
-            with create_youtube_dl(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                title = info.get("title", "video")
-                channel = info.get("uploader") or info.get("channel") or ""
+
+            def _run_trim_dl(cur_opts):
+                with create_youtube_dl(cur_opts) as ydl:
+                    return ydl.extract_info(url, download=True)
+
+            info = run_ydl_with_cookie_fallback(opts, _run_trim_dl)
+            title = info.get("title", "video")
+            channel = info.get("uploader") or info.get("channel") or ""
 
             full_path = None
             for ext in ["mp4", "mkv", "webm"]:
@@ -3508,8 +3571,7 @@ def _system_status_sync() -> Dict[str, Any]:
     storage_writable = is_writable(curr_storage)
 
     cookie_path = os.path.join(BASE_DIR, "cookies.txt")
-    has_cookies = os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0
-    cookie_size = f"{os.path.getsize(cookie_path) / 1024:.1f} KB" if has_cookies else "0 KB"
+    cookie_info = inspect_cookies_file(cookie_path)
 
     return {
         "status": "success",
@@ -3521,11 +3583,7 @@ def _system_status_sync() -> Dict[str, Any]:
         "opencv_version": opencv_ver,
         "storage": storage_writable,
         "storage_path": curr_storage,
-        "cookies": {
-            "exists": has_cookies,
-            "name": "cookies.txt",
-            "size": cookie_size,
-        },
+        "cookies": cookie_info,
     }
 
 
@@ -3597,8 +3655,7 @@ class TestKeyRequest(BaseModel):
 @app.get("/api/settings")
 async def api_get_settings():
     cookie_path = os.path.join(BASE_DIR, "cookies.txt")
-    has_cookies = os.path.exists(cookie_path) and os.path.getsize(cookie_path) > 0
-    cookie_size = f"{os.path.getsize(cookie_path) / 1024:.1f} KB" if has_cookies else "0 KB"
+    cookie_info = inspect_cookies_file(cookie_path)
 
     try:
         import cv2  # noqa: F401  (imported only to check that OpenCV is installed)
@@ -3644,11 +3701,7 @@ async def api_get_settings():
             "js_runtime": bool(shutil.which("deno")),
             "opencv": has_opencv,
             "storage": is_writable(curr_storage),
-            "cookies": {
-                "exists": has_cookies,
-                "name": "cookies.txt",
-                "size": cookie_size,
-            },
+            "cookies": cookie_info,
         },
     }
 
@@ -3964,8 +4017,28 @@ async def api_upload_cookies(req: CookieUploadRequest):
         _write_text_compat(cookie_path, req.content)
     except OSError as e:
         raise HTTPException(status_code=500, detail=f"Could not write cookies.txt: {e}")
-    size_kb = f"{len(req.content.encode('utf-8')) / 1024:.1f} KB"
-    return {"status": "uploaded", "filename": req.filename or "cookies.txt", "size": size_kb}
+    cookie_info = inspect_cookies_file(cookie_path)
+    return {
+        "status": "uploaded",
+        "filename": req.filename or "cookies.txt",
+        "size": cookie_info["size"],
+        "cookies": cookie_info,
+    }
+
+
+@app.delete("/api/settings/cookies")
+async def api_delete_cookies():
+    cookie_path = os.path.join(BASE_DIR, "cookies.txt")
+    if os.path.exists(cookie_path):
+        try:
+            os.remove(cookie_path)
+        except OSError as e:
+            # Single-file Docker bind mounts fail os.remove with EBUSY; truncate in place instead.
+            try:
+                _write_text_compat(cookie_path, "")
+            except OSError:
+                raise HTTPException(status_code=500, detail=f"Could not clear cookies.txt: {e}") from e
+    return {"status": "deleted", "cookies": inspect_cookies_file(cookie_path)}
 
 
 _update_lock = threading.Lock()

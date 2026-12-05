@@ -7036,14 +7036,39 @@ async function testApiKey(provider, wrapId, inputId, statusElId, btn) {
 function renderCookieStatus(cookiesData) {
   const cookieFileDetail = document.getElementById('cookieFileDetail');
   const cookieStatusBadge = document.getElementById('cookieStatusBadge');
-  if (cookiesData && cookiesData.exists) {
+  const clearBtn = document.getElementById('btnClearCookies');
+  const changeBtn = document.getElementById('btnChangeCookies');
+  const changeLabel = changeBtn ? changeBtn.querySelector('span') : null;
+
+  const hasCookies = Boolean(cookiesData && cookiesData.exists);
+  const status = (cookiesData && cookiesData.status) || (hasCookies ? 'ready' : 'empty');
+  const name = (cookiesData && cookiesData.name) || 'cookies.txt';
+  const size = (cookiesData && cookiesData.size) || '';
+  const sizePart = size ? ` • ${size}` : '';
+
+  if (clearBtn) clearBtn.classList.toggle('hidden', !hasCookies);
+  if (changeLabel) changeLabel.innerText = hasCookies ? 'Change' : 'Upload';
+
+  if (status === 'ready') {
     setDependencyIcon('chkCookies', 'check', 'w-4 h-4 text-emerald-400');
-    if (cookieFileDetail) cookieFileDetail.innerText = `(${cookiesData.name || 'cookies.txt'} • ${cookiesData.size || ''})`;
-    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Installed';
+    if (cookieFileDetail) cookieFileDetail.innerText = `(${name}${sizePart} • YouTube login)`;
+    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Ready';
+  } else if (status === 'no_youtube_login') {
+    setDependencyIcon('chkCookies', 'triangle-alert', 'w-4 h-4 text-amber-400');
+    if (cookieFileDetail) cookieFileDetail.innerText = `(${name}${sizePart} • no YouTube login)`;
+    if (cookieStatusBadge) cookieStatusBadge.innerText = 'No YT Login';
+  } else if (status === 'expired') {
+    setDependencyIcon('chkCookies', 'triangle-alert', 'w-4 h-4 text-amber-400');
+    if (cookieFileDetail) cookieFileDetail.innerText = `(${name}${sizePart} • session expired)`;
+    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Expired';
+  } else if (status === 'invalid') {
+    setDependencyIcon('chkCookies', 'triangle-alert', 'w-4 h-4 text-amber-400');
+    if (cookieFileDetail) cookieFileDetail.innerText = `(${name} • invalid format)`;
+    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Invalid';
   } else {
     setDependencyIcon('chkCookies', 'alert-circle', 'w-4 h-4 text-zinc-500');
-    if (cookieFileDetail) cookieFileDetail.innerText = '(cookies.txt not found)';
-    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Empty';
+    if (cookieFileDetail) cookieFileDetail.innerText = '(optional for 18+ or blocked videos)';
+    if (cookieStatusBadge) cookieStatusBadge.innerText = 'Optional';
   }
 }
 
@@ -7147,10 +7172,15 @@ async function runSystemCheck(btn) {
     const missingCritical = [];
     if (!data.ffmpeg) missingCritical.push('FFmpeg');
     if (!data.storage) missingCritical.push('Storage access');
-    const cookiesReady = Boolean(data.cookies && data.cookies.exists);
+    const cookiesExists = Boolean(data.cookies && data.cookies.exists);
+    const cookiesStatus = (data.cookies && data.cookies.status) || (cookiesExists ? 'ready' : 'empty');
+    const cookiesReady = cookiesExists && cookiesStatus === 'ready';
+    const cookiesWarning = cookiesExists && !cookiesReady;
 
     if (missingCritical.length) {
       showToast(`Dependency check incomplete: missing ${missingCritical.join(' & ')}`, true);
+    } else if (cookiesWarning) {
+      showToast('Core utilities ready (cookies.txt needs a fresh YouTube login)', 'info');
     } else if (!cookiesReady && !data.opencv) {
       showToast('Core utilities ready (OpenCV inactive & YouTube cookies empty)', 'info');
     } else if (!cookiesReady) {
@@ -7286,16 +7316,39 @@ async function handleCookieUpload(input) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Could not upload cookies');
 
-      const detailEl = document.getElementById('cookieFileDetail');
-      const badgeEl = document.getElementById('cookieStatusBadge');
-
-      if (detailEl) detailEl.innerText = `(${data.filename || file.name} • ${data.size || ''})`;
-      if (badgeEl) badgeEl.innerText = 'Installed';
-      setDependencyIcon('chkCookies', 'check', 'w-4 h-4 text-emerald-400');
-      showToast(`File ${file.name} uploaded successfully`);
+      const cookiesInfo = data.cookies || {
+        exists: true,
+        name: data.filename || file.name,
+        size: data.size || '',
+        status: 'ready'
+      };
+      renderCookieStatus(cookiesInfo);
+      if (cookiesInfo.status === 'no_youtube_login') {
+        showToast('Uploaded cookies.txt has no signed-in YouTube session', 'info');
+      } else if (cookiesInfo.status === 'expired') {
+        showToast('Uploaded YouTube cookies have expired; export fresh cookies while logged in', 'info');
+      } else if (cookiesInfo.status === 'invalid') {
+        showToast('Uploaded file is not valid Netscape cookies.txt format', true);
+      } else {
+        showToast(`File ${file.name} uploaded successfully`);
+      }
     } catch (err) {
       showToast(`Could not load cookies: ${err.message}`, true);
+    } finally {
+      input.value = '';
     }
+  }
+}
+
+async function clearYoutubeCookies() {
+  try {
+    const res = await fetch('/api/settings/cookies', { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Could not remove cookies');
+    renderCookieStatus(data.cookies || { exists: false, status: 'empty' });
+    showToast('YouTube cookies removed');
+  } catch (err) {
+    showToast(`Could not remove cookies: ${err.message}`, true);
   }
 }
 
