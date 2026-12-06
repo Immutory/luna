@@ -16,6 +16,10 @@ DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_CLIP_LANGUAGE = "id"
 SUPPORTED_CLIP_LANGUAGES = ("id", "en")
 DEFAULT_STUDIO_BACKGROUND = "obsidian"
+DEFAULT_NAV_LAYOUT = "side"
+SUPPORTED_NAV_LAYOUTS = ("side", "top")
+DEFAULT_UI_THEME = "dark"
+SUPPORTED_UI_THEMES = ("dark", "light")
 SUPPORTED_STUDIO_BACKGROUNDS = (
     "obsidian",
     "lunar-waves",
@@ -61,6 +65,32 @@ def normalize_studio_background(value: Optional[str]) -> Optional[str]:
 def studio_background() -> str:
     """Active Studio background preset id (defaults to lightweight 'obsidian')."""
     return normalize_studio_background(os.getenv("STUDIO_BACKGROUND", "")) or DEFAULT_STUDIO_BACKGROUND
+
+
+def normalize_nav_layout(value: Optional[str]) -> Optional[str]:
+    """Return canonical navigation layout ('side' or 'top'), or None when invalid."""
+    raw = str(value or "").strip().lower()
+    if raw in SUPPORTED_NAV_LAYOUTS:
+        return raw
+    return None
+
+
+def nav_layout() -> str:
+    """Active navigation layout ('side' or 'top')."""
+    return normalize_nav_layout(os.getenv("LUNA_NAV_LAYOUT", "")) or DEFAULT_NAV_LAYOUT
+
+
+def normalize_ui_theme(value: Optional[str]) -> Optional[str]:
+    """Return canonical UI theme ('dark' or 'light'), or None when invalid."""
+    raw = str(value or "").strip().lower()
+    if raw in SUPPORTED_UI_THEMES:
+        return raw
+    return None
+
+
+def ui_theme() -> str:
+    """Active UI theme ('dark' or 'light')."""
+    return normalize_ui_theme(os.getenv("LUNA_UI_THEME", "")) or DEFAULT_UI_THEME
 
 
 # Settings rewrites .env while the app is running, so these read os.getenv on
@@ -130,9 +160,15 @@ def local_whisper_vad_parameters() -> dict:
     if not raw:
         return dict(DEFAULT_WHISPER_VAD_PARAMETERS)
     import json
-    return json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else dict(DEFAULT_WHISPER_VAD_PARAMETERS)
+    except (ValueError, TypeError):
+        return dict(DEFAULT_WHISPER_VAD_PARAMETERS)
 
 TRANSCRIBE_PROVIDER_LABELS = {
+    "auto": "Auto (YouTube Captions First)",
+    "youtube": "YouTube Captions Only (Free)",
     "groq": "Groq Cloud Whisper",
     "gemini": "Gemini AI",
     "whisper": "Faster-Whisper Local",
@@ -141,9 +177,8 @@ TRANSCRIBE_PROVIDER_LABELS = {
 
 
 def transcribe_provider() -> str:
-    """"groq" uses hosted Whisper, "gemini" the Gemini audio API, "elevenlabs" ElevenLabs Scribe,
-    "whisper" faster-whisper on this machine."""
-    return os.getenv("LOCAL_TRANSCRIBE_PROVIDER", "").strip().lower() or "groq"
+    """Return active transcription provider ('auto', 'youtube', 'groq', 'gemini', 'elevenlabs', or 'whisper')."""
+    return os.getenv("LOCAL_TRANSCRIBE_PROVIDER", "").strip().lower() or "auto"
 
 
 def transcribe_provider_label() -> str:

@@ -199,8 +199,22 @@ class TestApiSettings(unittest.TestCase):
         self.assertIsInstance(data["opencv"], bool)
         self.assertIsInstance(data["storage"], bool)
         self.assertIsInstance(data["ytdlp"], str)
-        self.assertEqual(set(data["cookies"].keys()), {"exists", "name", "size"})
+        self.assertEqual(
+            set(data["cookies"].keys()),
+            {
+                "exists",
+                "name",
+                "size",
+                "valid_format",
+                "has_youtube_auth",
+                "youtube_auth_expired",
+                "status",
+            },
+        )
         self.assertIsInstance(data["cookies"]["exists"], bool)
+        self.assertIsInstance(data["cookies"]["valid_format"], bool)
+        self.assertIsInstance(data["cookies"]["has_youtube_auth"], bool)
+        self.assertIsInstance(data["cookies"]["youtube_auth_expired"], bool)
 
     def test_upload_cookies_happy_path_and_validation_errors(self):
         sample = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\ttest_val\n"
@@ -272,6 +286,80 @@ class TestApiSettings(unittest.TestCase):
                     self.assertEqual(zf.read("clip_01.mp4"), b"fake-mp4-bytes")
             finally:
                 app_module.jobs.pop(job_id, None)
+
+    def test_nav_layout_and_ui_theme_roundtrip_and_validation(self):
+        os.environ.pop("LUNA_NAV_LAYOUT", None)
+        os.environ.pop("LUNA_UI_THEME", None)
+        defaults = self.client.get("/api/settings").json()
+        self.assertEqual(defaults.get("nav_layout"), "side")
+        self.assertEqual(defaults.get("ui_theme"), "dark")
+
+        res = self.client.post("/api/settings", json={"nav_layout": "top", "ui_theme": "light"})
+        self.assertEqual(res.status_code, 200)
+        saved = self.client.get("/api/settings").json()
+        self.assertEqual(saved.get("nav_layout"), "top")
+        self.assertEqual(saved.get("ui_theme"), "light")
+
+        with open(self.env_path, "r", encoding="utf-8") as f:
+            env_content = f.read()
+        self.assertIn("LUNA_NAV_LAYOUT=top", env_content)
+        self.assertIn("LUNA_UI_THEME=light", env_content)
+
+        # Unknown values are rejected by POST and normalized on GET
+        bad_nav = self.client.post("/api/settings", json={"nav_layout": "bogus"})
+        self.assertEqual(bad_nav.status_code, 400)
+        bad_theme = self.client.post("/api/settings", json={"ui_theme": "neon"})
+        self.assertEqual(bad_theme.status_code, 400)
+        with patch.dict(os.environ, {"LUNA_NAV_LAYOUT": "bogus", "LUNA_UI_THEME": "neon"}):
+            normalized = self.client.get("/api/settings").json()
+            self.assertEqual(normalized.get("nav_layout"), "side")
+            self.assertEqual(normalized.get("ui_theme"), "dark")
+
+    def test_storage_stats_breakdown_buckets(self):
+        import json
+        import shutil
+        from luna import vault_service
+
+        tmp_root = tempfile.mkdtemp()
+        try:
+            ai_ws = os.path.join(tmp_root, "01-AI-Clips", "ClipProj")
+            yt_vid_ws = os.path.join(tmp_root, "02-YouTube-Full", "FullProj")
+            yt_trim_ws = os.path.join(tmp_root, "02-YouTube-Full", "TrimProj")
+            ig_ws = os.path.join(tmp_root, "03-Instagram-Reels", "IgProj")
+            tt_ws = os.path.join(tmp_root, "04-TikTok-Clean", "TtProj")
+            mp3_ws = os.path.join(tmp_root, "05-Audio-MP3", "AudioProj")
+            for d in (ai_ws, yt_vid_ws, yt_trim_ws, ig_ws, tt_ws, mp3_ws):
+                os.makedirs(d, exist_ok=True)
+
+            with open(os.path.join(ai_ws, "short_00.mp4"), "wb") as f:
+                f.write(b"a" * 100)
+            with open(os.path.join(yt_vid_ws, "full.mp4"), "wb") as f:
+                f.write(b"b" * 200)
+            with open(os.path.join(yt_trim_ws, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump([{"project_id": "TrimProj", "action": "type_yt_clip", "filename": "trim_01.mp4"}], f)
+            with open(os.path.join(yt_trim_ws, "trim_01.mp4"), "wb") as f:
+                f.write(b"c" * 300)
+            with open(os.path.join(ig_ws, "reel.mp4"), "wb") as f:
+                f.write(b"d" * 400)
+            with open(os.path.join(tt_ws, "tt.mp4"), "wb") as f:
+                f.write(b"e" * 500)
+            with open(os.path.join(mp3_ws, "song.mp3"), "wb") as f:
+                f.write(b"f" * 600)
+
+            with patch.dict(os.environ, {"MEDIA_STORAGE_DIR": tmp_root}):
+                stats = vault_service.get_storage_stats()
+
+            self.assertEqual(stats["total_files"], 6)
+            self.assertEqual(stats["total_bytes"], 2100)
+            by_key = {b["key"]: b for b in stats["breakdown"]}
+            self.assertEqual(by_key["ai_clip"]["bytes"], 100)
+            self.assertEqual(by_key["yt_video"]["bytes"], 200)
+            self.assertEqual(by_key["yt_trim"]["bytes"], 300)
+            self.assertEqual(by_key["ig_reels"]["bytes"], 400)
+            self.assertEqual(by_key["tt_video"]["bytes"], 500)
+            self.assertEqual(by_key["audio_mp3"]["bytes"], 600)
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
 if __name__ == "__main__":
     unittest.main()

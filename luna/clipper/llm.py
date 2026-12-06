@@ -3,9 +3,10 @@
 # THIRD_PARTY_NOTICES.md for the upstream notice.
 
 """Clip ranking through an OpenAI-compatible endpoint or Gemini."""
+import re
 import threading
 import time
-from typing import Optional
+from typing import Dict, Optional
 
 from .config import gemini_model, llm_provider, openai_base_url, openai_model, require_gemini_key, require_openai_key
 
@@ -18,9 +19,8 @@ class GeminiFallbackExhaustedError(RuntimeError):
     """Raised when every Gemini model in the fallback cascade has already failed."""
 
 # Some self-hosted OpenAI-compatible endpoints return 400 for response_format.
-# Remember the first rejection so later calls skip JSON mode instead of paying
-# for a failed round trip every time.
-_OPENAI_JSON_MODE_SUPPORTED = True
+# Track rejections per base URL so switching endpoints re-enables JSON mode automatically.
+_OPENAI_JSON_MODE_REJECTED_URLS: set[str] = set()
 
 
 def _response_format_rejected(exc: Exception) -> bool:
@@ -31,28 +31,56 @@ def _response_format_rejected(exc: Exception) -> bool:
     return "response_format" in message or "json_object" in message
 
 
-def call_openai_llm(prompt: str) -> str:
+def _is_non_retryable_gemini_client_error(exc: Exception, err_str: str) -> bool:
+    """True for authentication/permission/bad-request HTTP status codes (400/401/403)."""
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code in (400, 401, 403)
+    low = err_str.lower()
+    return any(
+        tok in low
+        for tok in (
+            "invalid_argument",
+            "permission_denied",
+            "unauthenticated",
+            "api_key_invalid",
+            "api key not valid",
+            "status=400",
+            "status=401",
+            "status=403",
+            "400 invalid_argument",
+            "401 unauthenticated",
+            "403 permission_denied",
+        )
+    )
+
+
+def call_openai_llm(prompt: str, cancel_event: Optional[threading.Event] = None) -> str:
     from openai import OpenAI  # imported here because it adds about 0.3 s to app startup
 
-    global _OPENAI_JSON_MODE_SUPPORTED
-    client = OpenAI(api_key=require_openai_key(), base_url=openai_base_url(), timeout=60, max_retries=2)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
+    base_url = openai_base_url()
+    client = OpenAI(api_key=require_openai_key(), base_url=base_url, timeout=60, max_retries=2)
     request = {
         "model": openai_model(),
         "temperature": 0.7,
         "messages": [{"role": "user", "content": prompt}],
     }
-    if _OPENAI_JSON_MODE_SUPPORTED:
+    if base_url not in _OPENAI_JSON_MODE_REJECTED_URLS:
         try:
             response = client.chat.completions.create(**request, response_format={"type": "json_object"})
             return response.choices[0].message.content or ""
         except Exception as e:
             if not _response_format_rejected(e):
                 raise
-            _OPENAI_JSON_MODE_SUPPORTED = False
+            _OPENAI_JSON_MODE_REJECTED_URLS.add(base_url)
             print(
                 f"[llm/openai] endpoint rejected response_format ({e}), continuing without JSON mode",
                 flush=True,
             )
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
     response = client.chat.completions.create(**request)
     return response.choices[0].message.content or ""
 
@@ -92,7 +120,66 @@ def build_gemini_client(api_key: str, *, timeout_ms: int = GEMINI_TEXT_TIMEOUT_M
         return genai.Client(api_key=api_key)
 
 
+_GEMINI_QUOTA_COOLDOWN_SECONDS = 1800.0
+_GEMINI_QUOTA_COOLDOWNS: Dict[str, float] = {}
+_GEMINI_QUOTA_LOCK = threading.Lock()
+_RETRY_DELAY_SECS_RE = re.compile(r"retrydelay['\"]?\s*[:=]\s*['\"]?(\d+)s", re.IGNORECASE)
+_RETRY_HOURS_RE = re.compile(r"retry\s+in\s+\d+h", re.IGNORECASE)
+
+
+def reset_gemini_quota_cooldowns() -> None:
+    """Clear in-memory daily-quota model cooldowns (useful for tests or after API key update)."""
+    with _GEMINI_QUOTA_LOCK:
+        _GEMINI_QUOTA_COOLDOWNS.clear()
+
+
+def _mark_gemini_model_quota_exhausted(model_name: str) -> None:
+    with _GEMINI_QUOTA_LOCK:
+        _GEMINI_QUOTA_COOLDOWNS[model_name] = time.monotonic() + _GEMINI_QUOTA_COOLDOWN_SECONDS
+
+
+def _is_gemini_model_in_quota_cooldown(model_name: str) -> bool:
+    now = time.monotonic()
+    with _GEMINI_QUOTA_LOCK:
+        exp = _GEMINI_QUOTA_COOLDOWNS.get(model_name)
+        if exp is None:
+            return False
+        if now >= exp:
+            _GEMINI_QUOTA_COOLDOWNS.pop(model_name, None)
+            return False
+        return True
+
+
+def _is_daily_quota_exhausted_error(err_str: str) -> bool:
+    """True when Gemini returns a 429 daily/free-tier quota exhaustion rather than a short spike."""
+    low = err_str.lower()
+    if "429" not in low and "resource_exhausted" not in low:
+        return False
+    if any(
+        tok in low
+        for tok in (
+            "perday",
+            "per_day",
+            "per day",
+            "freetier",
+            "free_tier",
+            "free tier",
+            "daily",
+        )
+    ):
+        return True
+    if _RETRY_HOURS_RE.search(err_str):
+        return True
+    m = _RETRY_DELAY_SECS_RE.search(err_str)
+    if m and int(m.group(1)) >= 120:
+        return True
+    return False
+
+
 def _is_transient_gemini_error(err_str: str) -> bool:
+    """True for temporary spikes (503/504/timeout/per-minute 429), excluding daily quota exhaustion."""
+    if _is_daily_quota_exhausted_error(err_str):
+        return False
     low = err_str.lower()
     return any(
         tok in low
@@ -142,9 +229,15 @@ def gemini_generate_with_fallback(
 ):
     """Call Gemini generate_content with fast model failover on 503/504/429/timeout and 404 discovery."""
     models_to_try = []
+    cooled_models = []
     for m in (gemini_model(), *GEMINI_FALLBACK_MODELS):
-        if m and m not in models_to_try:
-            models_to_try.append(m)
+        if m and m not in models_to_try and m not in cooled_models:
+            if _is_gemini_model_in_quota_cooldown(m):
+                cooled_models.append(m)
+            else:
+                models_to_try.append(m)
+    # Try healthy models first; keep cooled-down daily-quota models only as last-resort tail.
+    models_to_try.extend(cooled_models)
 
     transient_err = None
     last_err = None
@@ -156,7 +249,7 @@ def gemini_generate_with_fallback(
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("CANCELLED_BY_USER")
 
-    # Pass 1: try each model once so a 503/504 spike fails over immediately to a healthy model.
+    # Pass 1: try each model once so 503/504 spikes or daily 429 fail over immediately to a healthy model.
     while idx < len(models_to_try):
         _check_cancel()
         model_name = models_to_try[idx]
@@ -177,21 +270,24 @@ def gemini_generate_with_fallback(
             err_str = str(e)
             last_err = e
             print(f"{log_prefix} model={model_name} attempt 1 failed: {err_str}", flush=True)
-            if "400" in err_str or "401" in err_str or "403" in err_str:
+            if _is_non_retryable_gemini_client_error(e, err_str):
                 raise e
-            if _is_transient_gemini_error(err_str):
+            if _is_daily_quota_exhausted_error(err_str):
+                _mark_gemini_model_quota_exhausted(model_name)
+            elif _is_transient_gemini_error(err_str):
                 transient_err = e
                 transient_models.append(model_name)
         if idx == len(models_to_try) and not discovered_added:
             discovered_added = True
             for extra in _discover_gemini_flash_models(client, set(models_to_try)):
-                models_to_try.append(extra)
+                if not _is_gemini_model_in_quota_cooldown(extra):
+                    models_to_try.append(extra)
 
-    # Pass 2: if every model failed and at least one hit a transient 503/504/429, do one short retry.
+    # Pass 2: retry ONLY true transient spike models (503/504/RPM), never daily-quota-exhausted 429 models.
     if transient_models:
         _check_cancel()
         time.sleep(2)
-        for model_name in transient_models[:2]:
+        for model_name in transient_models[:3]:
             _check_cancel()
             try:
                 print(f"{log_prefix} retrying model={model_name} (attempt 2)...", flush=True)
@@ -206,10 +302,13 @@ def gemini_generate_with_fallback(
                 if str(e) == "CANCELLED_BY_USER":
                     raise
                 err_str = str(e)
-                transient_err = e
+                if _is_daily_quota_exhausted_error(err_str):
+                    _mark_gemini_model_quota_exhausted(model_name)
+                else:
+                    transient_err = e
                 last_err = e
                 print(f"{log_prefix} model={model_name} attempt 2 failed: {err_str}", flush=True)
-                if "400" in err_str or "401" in err_str or "403" in err_str:
+                if _is_non_retryable_gemini_client_error(e, err_str):
                     raise e
 
     final_err = transient_err or last_err or RuntimeError("Failed to generate content from Gemini API.")
@@ -236,7 +335,7 @@ def call_gemini_llm(prompt: str, cancel_event: Optional[threading.Event] = None)
 def call_llm(prompt: str, cancel_event: Optional[threading.Event] = None) -> str:
     provider = llm_provider()
     if provider == "openai":
-        return call_openai_llm(prompt)
+        return call_openai_llm(prompt, cancel_event=cancel_event)
     if provider == "gemini":
         return call_gemini_llm(prompt, cancel_event=cancel_event)
     raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'openai' or 'gemini'.")

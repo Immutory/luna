@@ -81,7 +81,8 @@ class TestBurnIn(unittest.TestCase):
             during = self._frame(out, 1.5, os.path.join(tmp, "b.png"))
             after = self._frame(out, 2.5, os.path.join(tmp, "c.png"))
 
-        self.assertIsNone(ImageChops.difference(before, after).getbbox())
+        # Ignore tiny hardware H.264 inter-frame rounding (<=8/255); any leftover subtitle pixel is >180.
+        self.assertIsNone(ImageChops.difference(before, after).point(lambda v: 255 if v > 8 else 0).getbbox())
         box = ImageChops.difference(before, during).point(lambda v: 255 if v > 40 else 0).getbbox()
         self.assertIsNotNone(box)
         self.assertGreater(box[3], during.height / 2)

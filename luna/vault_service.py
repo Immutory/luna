@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 import re
+import urllib.parse
 import uuid
 
 from . import storage_manager
@@ -754,11 +755,23 @@ def rename_vault_item(item_id: str, new_name: str, title_only: bool = False) -> 
         if disk_err:
             return {"status": disk_err}
 
+        # Keep paired subtitle sidecars aligned with the renamed video file
+        if did_disk_rename and abs_old:
+            old_stem = os.path.splitext(abs_old)[0]
+            new_stem = os.path.splitext(new_path)[0]
+            for side_ext in (".srt", ".words.json"):
+                if os.path.isfile(f"{old_stem}{side_ext}") and not os.path.exists(f"{new_stem}{side_ext}"):
+                    try:
+                        os.rename(f"{old_stem}{side_ext}", f"{new_stem}{side_ext}")
+                    except OSError:
+                        pass
+
         rel = os.path.relpath(new_path, root_abs).replace("\\", "/")
+        rel_url = urllib.parse.quote(rel, safe="/")
         target_item["filename"] = new_filename
         target_item["title"] = new_filename
         target_item["file_path"] = new_path
-        target_item["url"] = f"/media-vault/{rel}"
+        target_item["url"] = f"/media-vault/{rel_url}"
 
         try:
             _atomic_write_json(meta_path, payload_to_write)
@@ -782,6 +795,50 @@ def _safe_listdir(path: str) -> List[str]:
         return []
 
 
+def _classify_storage_bucket(root: str, dirpath: str, filename: str, dir_action_cache: Dict[str, Any]) -> str:
+    rel = os.path.relpath(dirpath, root)
+    top = rel.split(os.sep)[0] if rel != "." else ""
+    if top in ("01-AI-Clips", "01-AI-Clipper"):
+        return "ai_clip"
+    if top == "03-Instagram-Reels":
+        return "ig_reels"
+    if top == "04-TikTok-Clean":
+        return "tt_video"
+    if top == "05-Audio-MP3" or filename.lower().endswith(".mp3"):
+        return "audio_mp3"
+    if top == "02-YouTube-Full":
+        action_info = dir_action_cache.get(dirpath)
+        if action_info is None:
+            default_action = "yt_video"
+            file_actions: Dict[str, str] = {}
+            meta_path = os.path.join(dirpath, INDEX_FILE_NAME)
+            if os.path.exists(meta_path):
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as mf:
+                        meta_data = json.load(mf)
+                    entries = meta_data if isinstance(meta_data, list) else [meta_data]
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        act = str(entry.get("action") or "").strip().lower()
+                        bucket = (
+                            "yt_trim"
+                            if (act in ("type_yt_clip", "manual_clip", "clip") or "trim" in act)
+                            else "yt_video"
+                        )
+                        if entry.get("project_id"):
+                            default_action = bucket
+                        fname = os.path.basename(str(entry.get("filename") or entry.get("file_path") or ""))
+                        if fname:
+                            file_actions[fname] = bucket
+                except Exception:
+                    pass
+            action_info = (default_action, file_actions)
+            dir_action_cache[dirpath] = action_info
+        return action_info[1].get(filename, action_info[0])
+    return "other"
+
+
 def get_storage_stats() -> Dict[str, Any]:
     """
     Scan get_storage_root() and return total Workspace storage statistics.
@@ -792,10 +849,23 @@ def get_storage_stats() -> Dict[str, Any]:
     abs_fallback = os.path.abspath(storage_manager.FALLBACK_PATH)
     total_bytes = 0
     total_files = 0
+    buckets = {
+        "ai_clip": {"label": "AI Clipper", "bytes": 0, "files": 0},
+        "yt_video": {"label": "YouTube Video", "bytes": 0, "files": 0},
+        "yt_trim": {"label": "Video Trimmer", "bytes": 0, "files": 0},
+        "ig_reels": {"label": "Instagram Reels", "bytes": 0, "files": 0},
+        "tt_video": {"label": "TikTok", "bytes": 0, "files": 0},
+        "audio_mp3": {"label": "Audio MP3", "bytes": 0, "files": 0},
+        "other": {"label": "Other Media", "bytes": 0, "files": 0},
+    }
+    dir_action_cache: Dict[str, Any] = {}
+
+    _INTERNAL_DIRS = frozenset({"covers", "studio_cache", "studio_assets", "crop_tracks"})
+    _INTERNAL_FILES = frozenset({INDEX_FILE_NAME, "studio_state.json", "transcript.srt", "transcript.words.json"})
 
     if os.path.exists(root):
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-            if os.path.basename(dirpath) == "covers":
+            if os.path.basename(dirpath) in _INTERNAL_DIRS:
                 dirnames[:] = []
                 continue
             if storage_manager.is_temp_job_directory(root, dirpath, filenames):
@@ -803,7 +873,7 @@ def get_storage_stats() -> Dict[str, Any]:
                 continue
             dirnames[:] = [
                 d for d in dirnames
-                if d != "covers"
+                if d not in _INTERNAL_DIRS
                 and not d.startswith(".")
                 and not storage_manager.is_temp_job_directory(root, os.path.join(dirpath, d), _safe_listdir(os.path.join(dirpath, d)))
             ]
@@ -811,17 +881,33 @@ def get_storage_stats() -> Dict[str, Any]:
                 # Never count loose temporary downloads/subtitles in the root of output/.
                 continue
             for f in filenames:
-                if f == INDEX_FILE_NAME or f.startswith("."):
+                if f in _INTERNAL_FILES or f.startswith("."):
                     continue
-                # Partial downloads and temp files are not library content.
-                if f.endswith((".part", ".ytdl", ".tmp")):
+                # Partial downloads, temp files, and subtitle sidecars are not library media items.
+                if f.endswith((".part", ".ytdl", ".tmp", ".words.json", ".srt")):
                     continue
                 fp = os.path.join(dirpath, f)
                 try:
-                    total_bytes += os.path.getsize(fp)
+                    sz = os.path.getsize(fp)
+                    total_bytes += sz
                     total_files += 1
+                    bkey = _classify_storage_bucket(root, dirpath, f, dir_action_cache)
+                    buckets[bkey]["bytes"] += sz
+                    buckets[bkey]["files"] += 1
                 except Exception:
                     pass
+
+    breakdown = [
+        {
+            "key": k,
+            "label": info["label"],
+            "bytes": info["bytes"],
+            "files": info["files"],
+            "mb": round(info["bytes"] / (1024 * 1024), 2),
+        }
+        for k, info in buckets.items()
+        if k != "other" or info["bytes"] > 0
+    ]
 
     return {
         "storage_root": os.path.abspath(root),
@@ -829,4 +915,5 @@ def get_storage_stats() -> Dict[str, Any]:
         "total_bytes": total_bytes,
         "total_mb": round(total_bytes / (1024 * 1024), 2),
         "total_gb": round(total_bytes / (1024 * 1024 * 1024), 2),
+        "breakdown": breakdown,
     }

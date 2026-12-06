@@ -7,14 +7,22 @@
 Reads a local media file and returns the same shape the highlight generator
 expects: {duration, segments[start, end, text]}.
 """
+import html
 import json
 import os
+import random
 import re
 import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from ..cookies import youtube_cookie_file
 from .clipper import _run_ffmpeg
+from .text_boundaries import is_sentence_ending_token
 from .config import (
     ROOT_DIR,
     gemini_model,
@@ -32,8 +40,8 @@ ROLLING_CAPTION_MIN_OVERLAP = 8
 
 
 def _transcript_cache_path(media_path: str, provider: str = "", language: Optional[str] = None) -> Path:
-    """Return the .srt cache path for a media file, namespaced by provider and language."""
-    cache_dir = Path(local_output_dir())
+    """Return the .srt cache path inside output/_cache/, namespaced by provider and language."""
+    cache_dir = Path(local_output_dir()) / "_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     provider_key = (provider or "unknown").strip() or "unknown"
     lang_key = (language or "auto").strip() or "auto"
@@ -62,11 +70,58 @@ def _parse_srt_timestamp(value: str) -> float:
     return hours * 3600 + minutes * 60 + seconds + int(fraction) / 1000.0
 
 
+# YouTube auto-captions emit [\xa0__\xa0] for censored profanity and bracketed sound tags ([musik], [tertawa], etc.).
+_REACTION_TAG_PATTERNS: Tuple[Tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\[\s*(?:berteriak|teriak|jerit|scream(?:ing)?|shout(?:ing)?|yell(?:ing)?)\s*\]", re.IGNORECASE), "scream"),
+    (re.compile(r"\[\s*(?:tertawa|tawa|ketawa|laugh(?:ter|ing)?|giggle|chuckle)\s*\]", re.IGNORECASE), "laugh"),
+    (re.compile(r"\[\s*(?:bersorak|sorak|tepuk\s*tangan|cheer(?:ing)?|applause|clap(?:ping)?)\s*\]", re.IGNORECASE), "cheer"),
+    (re.compile(r"\[\s*(?:terkesiap|kaget|gasp(?:ing)?)\s*\]", re.IGNORECASE), "gasp"),
+)
+
+_YT_CENSOR_TAG_RE = re.compile(r"\[\s*_+\s*\]")
+_YT_SOUND_TAG_RE = re.compile(
+    r"\[\s*(?:"
+    r"musik|music|lagu|singing|bernyanyi|nyanyi|"
+    r"tertawa|tawa|ketawa|laugh(?:ter|ing)?|giggle|chuckle|"
+    r"berteriak|teriak|jerit|scream(?:ing)?|shout(?:ing)?|yell(?:ing)?|"
+    r"bersorak|sorak|tepuk\s*tangan|cheer(?:ing)?|applause|clap(?:ping)?|"
+    r"mendengus|menghela\s*napas|terkesiap|terengah[- ]?engah|berdehem|batuk|erangan|bersin|menangis|"
+    r"sigh(?:ing|s)?|gasp(?:ing)?|groan(?:ing)?|cough(?:ing)?|sneeze|cry(?:ing)?|snort(?:ing)?|pant(?:ing)?|"
+    r"lonceng|bell|buzzer|horn|beeping|beep|static|silence|inaudible|unintelligible|foreign|"
+    r"sound\s*effect|sfx|noise|booing"
+    r")\s*\]",
+    re.IGNORECASE,
+)
+_STRAY_BRACKET_UNDERSCORE_RE = re.compile(r"(?:^|\s)[\[\]_]+(?=\s|$)")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,.;:!?])")
+
+
+def _extract_reaction_tags(raw_text: str) -> List[str]:
+    """Extract normalized reaction event kinds from raw caption text before sanitization."""
+    if not raw_text or "[" not in raw_text:
+        return []
+    found: List[str] = []
+    for pat, kind in _REACTION_TAG_PATTERNS:
+        for _ in pat.finditer(raw_text):
+            found.append(kind)
+    return found
+
+
 def _clean_caption_text(text: str) -> str:
-    """Strip subtitle markup (HTML tags, ASS override blocks) and fold lines."""
+    """Strip subtitle markup, YouTube profanity placeholders ([ __ ]), and ASR sound tags."""
+    text = html.unescape(str(text or ""))
     text = re.sub(r"\{\\[^}]*\}", "", text)
     text = re.sub(r"<[^>]+>", "", text)
-    return " ".join(text.replace("\r", " ").replace("\n", " ").split())
+    text = _YT_CENSOR_TAG_RE.sub(" ", text)
+    text = _YT_SOUND_TAG_RE.sub(" ", text)
+    text = text.replace("\r", " ").replace("\n", " ").replace("\xa0", " ")
+    text = _STRAY_BRACKET_UNDERSCORE_RE.sub(" ", text)
+    text = " ".join(text.split())
+    text = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", text)
+    # Drop pure punctuation stubs left behind when an entire cue was a censored/sound tag
+    if text and not any(ch.isalnum() for ch in text):
+        return ""
+    return text
 
 
 def _trim_word_overlap(previous_text: str, current_text: str) -> str:
@@ -176,9 +231,10 @@ def _tighten_segments_with_words(segments: List[Dict], words: List[Dict]) -> Lis
     tightened: List[Dict] = []
     w_idx = 0
     total_w = len(words)
-    for seg in segments:
+    for seg_idx, seg in enumerate(segments):
         seg_s = float(seg.get("start", 0.0))
         seg_e = float(seg.get("end", seg_s))
+        next_seg_s = float(segments[seg_idx + 1].get("start", seg_e + 1.0)) if seg_idx + 1 < len(segments) else float("inf")
         text = str(seg.get("text", "")).strip()
         if not text:
             continue
@@ -190,6 +246,9 @@ def _tighten_segments_with_words(segments: List[Dict], words: List[Dict]) -> Lis
         while scan < total_w:
             w = words[scan]
             mid = 0.5 * (w["start"] + w["end"])
+            # Do not steal the opening word belonging to the next segment
+            if next_seg_s < float("inf") and mid >= next_seg_s and w["start"] >= seg_e - 0.02:
+                break
             if mid > seg_e + 0.12 and w["start"] > seg_e + 0.05:
                 break
             if mid >= seg_s - 0.12 or w["end"] >= seg_s:
@@ -207,8 +266,14 @@ def _tighten_segments_with_words(segments: List[Dict], words: List[Dict]) -> Lis
     return tightened
 
 
-def _words_to_segments(words: List[Dict]) -> List[Dict]:
-    """Fallback grouping when a provider returns word timestamps without segments."""
+def _words_to_segments(
+    words: List[Dict],
+    *,
+    pause_gap: float = 0.55,
+    max_seg_s: float = 8.5,
+    max_chars: int = 150,
+) -> List[Dict]:
+    """Build clean sentence-aligned segments from word timestamps (splitting on sentence punctuation and pauses)."""
     if not words:
         return []
     segments: List[Dict] = []
@@ -224,14 +289,18 @@ def _words_to_segments(words: List[Dict]) -> List[Dict]:
         buf, seg_s, seg_e = [], None, None
 
     for w in words:
-        ws, we, wt = w["start"], w["end"], w["text"]
-        if seg_s is not None and seg_e is not None and (ws - seg_e >= 0.8 or we - seg_s > 10.0):
-            flush()
+        ws, we, wt = float(w["start"]), float(w["end"]), str(w["text"]).strip()
+        if not wt:
+            continue
+        if seg_s is not None and seg_e is not None:
+            gap = ws - seg_e
+            if gap >= pause_gap or (we - seg_s > max_seg_s):
+                flush()
         if seg_s is None:
             seg_s = ws
         seg_e = we if seg_e is None else max(seg_e, we)
         buf.append(wt)
-        if wt.rstrip().endswith(_SENTENCE_ENDINGS) or len(" ".join(buf)) >= 180:
+        if is_sentence_ending_token(wt) or len(" ".join(buf)) >= max_chars:
             flush()
     flush()
     return segments
@@ -269,7 +338,12 @@ def _write_srt_cache(
         wtmp_path = Path(wtmp_name)
         try:
             with os.fdopen(wfd, "w", encoding="utf-8") as wf:
-                json.dump({"words": raw_words}, wf, ensure_ascii=False)
+                payload = {"words": raw_words}
+                if transcript.get("provider"):
+                    payload["provider"] = str(transcript["provider"])
+                if transcript.get("reactions"):
+                    payload["reactions"] = list(transcript["reactions"])
+                json.dump(payload, wf, ensure_ascii=False)
             os.replace(wtmp_path, words_path)
         finally:
             if wtmp_path.exists():
@@ -304,13 +378,21 @@ def _load_srt_cache(cache_path: Path) -> Dict:
             }
         )
 
-    segments = _dedupe_rolling_captions(segments)
+    is_youtube_cache = ".youtube." in cache_path.name.lower()
+    if is_youtube_cache:
+        segments = _dedupe_rolling_captions(segments)
     duration = segments[-1]["end"] if segments else 0.0
     result: Dict = {"duration": duration, "segments": segments}
+    if is_youtube_cache:
+        result["provider"] = "YouTube Captions"
     words_path = _words_cache_path(cache_path)
     if words_path.is_file():
         try:
             payload = json.loads(words_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and payload.get("provider"):
+                result["provider"] = str(payload["provider"])
+            if isinstance(payload, dict) and isinstance(payload.get("reactions"), list) and payload["reactions"]:
+                result["reactions"] = payload["reactions"]
             raw_words = payload.get("words") if isinstance(payload, dict) else payload
             if isinstance(raw_words, list) and raw_words:
                 result["words"] = _normalize_word_items(raw_words)
@@ -376,13 +458,186 @@ def _extract_vtt_cue_words(text_raw: str, cue_start: float, cue_end: float) -> L
     return words
 
 
+def _append_monotonic_word(words: List[Dict], text: str, ws: float, we: float, allow_repeat: bool = False) -> None:
+    """Append word while enforcing monotonic boundaries and optionally dropping rolling duplicates."""
+    token = _clean_caption_text(text)
+    if not token:
+        return
+    ws = max(0.0, float(ws))
+    we = max(ws + 0.06, float(we))
+    if words and ws < words[-1]["start"] - 0.02:
+        return
+    if words and ws < words[-1]["start"] + 0.04:
+        if not allow_repeat and token.lower() == words[-1]["text"].lower():
+            return
+        ws = round(words[-1]["start"] + 0.04, 3)
+        we = max(we, round(ws + 0.04, 3))
+    if words and ws < words[-1]["end"]:
+        words[-1]["end"] = round(ws, 3)
+    words.append({"start": round(ws, 3), "end": round(we, 3), "text": token})
+
+
+def _parse_json3_content(content: str) -> Dict:
+    """Parse YouTube json3 captions into non-overlapping segments plus exact word timings."""
+    try:
+        payload = json.loads(content)
+    except (ValueError, TypeError):
+        return {"duration": 0.0, "segments": []}
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        return {"duration": 0.0, "segments": []}
+
+    raw_segments: List[Dict] = []
+    timed_words: List[Dict] = []
+    reactions: List[Dict] = []
+
+    # Precompute the next non-empty speech event start so word-level timing distribution
+    # never stretches past the next event (which would cause _append_monotonic_word to drop it).
+    ev_starts_valid: List[Tuple[int, float]] = []
+    for i, e in enumerate(events):
+        if not isinstance(e, dict) or e.get("aAppend"):
+            continue
+        e_segs = e.get("segs")
+        if not isinstance(e_segs, list) or not e_segs:
+            continue
+        try:
+            ts_s = max(0.0, float(e.get("tStartMs", 0)) / 1000.0)
+        except (TypeError, ValueError):
+            continue
+        if any(isinstance(p, dict) and str(p.get("utf8") or "").strip() for p in e_segs):
+            ev_starts_valid.append((i, ts_s))
+    next_start_by_idx: Dict[int, float] = {}
+    for pos, (i, ts_s) in enumerate(ev_starts_valid):
+        for j in range(pos + 1, len(ev_starts_valid)):
+            if ev_starts_valid[j][1] > ts_s + 0.05:
+                next_start_by_idx[i] = ev_starts_valid[j][1]
+                break
+
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            continue
+        segs = ev.get("segs")
+        if not isinstance(segs, list) or not segs:
+            continue
+        try:
+            ev_start = max(0.0, float(ev.get("tStartMs", 0)) / 1000.0)
+        except (TypeError, ValueError):
+            continue
+        dur_ms = ev.get("dDurationMs")
+        if dur_ms is not None:
+            try:
+                ev_dur = max(0.05, float(dur_ms) / 1000.0)
+            except (TypeError, ValueError):
+                ev_dur = 2.0
+        else:
+            ev_dur = 2.0
+        ev_end = ev_start + ev_dur
+
+        nxt_ev_start = next_start_by_idx.get(idx)
+        if dur_ms is None and nxt_ev_start is not None and nxt_ev_start > ev_start:
+            ev_end = min(ev_end, nxt_ev_start)
+        word_ev_end = min(ev_end, nxt_ev_start) if (nxt_ev_start is not None and nxt_ev_start > ev_start + 0.05) else ev_end
+
+        seg_pieces: List[str] = []
+        piece_entries: List[Tuple[float, List[str]]] = []
+        for piece in segs:
+            if not isinstance(piece, dict):
+                continue
+            raw_utf8 = str(piece.get("utf8") or "")
+            try:
+                t_off = max(0.0, float(piece.get("tOffsetMs", 0)) / 1000.0)
+            except (TypeError, ValueError):
+                t_off = 0.0
+            tok_ts = ev_start + t_off
+            for kind in _extract_reaction_tags(raw_utf8):
+                reactions.append({"time": round(tok_ts, 2), "kind": kind})
+            cleaned_piece = _clean_caption_text(raw_utf8)
+            if not cleaned_piece:
+                continue
+            seg_pieces.append(cleaned_piece)
+            toks = cleaned_piece.split()
+            if toks:
+                piece_entries.append((tok_ts, toks))
+
+        # Distribute multi-word pieces proportionally within word_ev_end so
+        # official/multi-word captions stay accurate without pushing past the next event.
+        raw_tokens: List[Tuple[float, float, str, bool]] = []
+        for p_idx, (p_start, p_words) in enumerate(piece_entries):
+            p_end = piece_entries[p_idx + 1][0] if p_idx + 1 < len(piece_entries) else word_ev_end
+            if p_end <= p_start + 0.04:
+                p_end = max(p_start + 0.06 * len(p_words), word_ev_end)
+            if len(p_words) == 1:
+                raw_tokens.append((p_start, min(word_ev_end, max(p_start + 0.06, p_end)), p_words[0], False))
+            else:
+                avail = max(0.05 * len(p_words), p_end - p_start)
+                if p_idx == len(piece_entries) - 1:
+                    avail = min(avail, max(0.35 * len(p_words), len(p_words) * 0.65))
+                if word_ev_end > p_start + 0.05:
+                    avail = min(avail, word_ev_end - p_start)
+                weights = [max(1, len(w)) for w in p_words]
+                w_total = float(sum(weights) or 1)
+                min_step = min(0.05, avail / max(1, len(p_words)))
+                cursor = p_start
+                for w_tok, wt in zip(p_words, weights):
+                    w_dur = max(min_step, avail * (wt / w_total))
+                    w_end = min(word_ev_end, cursor + w_dur) if word_ev_end > cursor + min_step else cursor + w_dur
+                    raw_tokens.append((cursor, max(cursor + min_step, w_end), w_tok, True))
+                    cursor = max(cursor + min_step, w_end)
+
+        full_text = _clean_caption_text(" ".join(seg_pieces))
+        if not full_text:
+            continue
+
+        # Trim 2-line rolling caption prefix overlap before extracting word tokens too
+        if raw_segments and not ev.get("aAppend"):
+            prev_words = raw_segments[-1]["text"].split()
+            ev_words = [w for _, _, w, _ in raw_tokens]
+            drop_k = 0
+            max_k = min(len(prev_words), len(ev_words))
+            for k in range(max_k, 1, -1):
+                if prev_words[-k:] == ev_words[:k]:
+                    overlap_chars = sum(len(w) for w in ev_words[:k]) + (k - 1)
+                    if overlap_chars >= ROLLING_CAPTION_MIN_OVERLAP:
+                        drop_k = k
+                        break
+            if drop_k > 0:
+                raw_tokens = raw_tokens[drop_k:]
+
+        if ev.get("aAppend") and raw_segments and raw_segments[-1]["end"] >= ev_start - 0.15:
+            raw_segments[-1]["text"] = _clean_caption_text(raw_segments[-1]["text"] + " " + full_text)
+            raw_segments[-1]["end"] = max(raw_segments[-1]["end"], round(ev_end, 3))
+        else:
+            raw_segments.append({"start": round(ev_start, 3), "end": round(ev_end, 3), "text": full_text})
+
+        for w_idx, (ws, we_est, word, allow_rep) in enumerate(raw_tokens):
+            nxt_ts = raw_tokens[w_idx + 1][0] if w_idx + 1 < len(raw_tokens) else min(word_ev_end, we_est)
+            we = max(ws + 0.06, min(word_ev_end, max(we_est, nxt_ts), ws + 0.85))
+            _append_monotonic_word(timed_words, word, ws, we, allow_repeat=allow_rep)
+
+    segments = _dedupe_rolling_captions(raw_segments)
+    if timed_words:
+        # Rebuild segments directly from per-word timestamps at sentence boundaries and natural pauses
+        # instead of preserving arbitrary 40-char YouTube screen display lines that chop mid-sentence.
+        rebuilt = _words_to_segments(timed_words)
+        if rebuilt:
+            segments = _clamp_segment_overlaps(rebuilt)
+        elif segments:
+            segments = _clamp_segment_overlaps(_tighten_segments_with_words(segments, timed_words))
+    duration = segments[-1]["end"] if segments else (timed_words[-1]["end"] if timed_words else 0.0)
+    result: Dict = {"duration": duration, "segments": segments}
+    if timed_words:
+        result["words"] = timed_words
+    if reactions:
+        result["reactions"] = reactions
+    return result
+
+
 def _parse_vtt_content(content: str) -> Dict:
     """Parse WebVTT subtitle text into clean non-overlapping segments (plus inline words when present)."""
     segments = []
     vtt_words: List[Dict] = []
-    pattern = re.compile(
-        r"((?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3})[^\n]*\n([\s\S]*?)(?=\n\s*(?:(?:\d{2}:)?\d{2}:\d{2}[\.,]\d{3}|$))"
-    )
+    reactions: List[Dict] = []
+    ts_re = re.compile(r"((?:\d{1,2}:)?\d{2}:\d{2}[\.,]\d{3})\s*-->\s*((?:\d{1,2}:)?\d{2}:\d{2}[\.,]\d{3})")
 
     def to_sec(ts: str) -> float:
         ts = ts.replace(",", ".")
@@ -391,107 +646,384 @@ def _parse_vtt_content(content: str) -> Dict:
             return float(parts[0]) * 3600 + float(parts[1]) * 60 + float(parts[2])
         return float(parts[0]) * 60 + float(parts[1])
 
-    for match in pattern.finditer(content):
-        s_str, e_str, text_raw = match.groups()
-        cs = to_sec(s_str)
-        ce = to_sec(e_str)
+    for block in re.split(r"\r?\n\s*\r?\n", content.replace("\ufeff", "")):
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), -1)
+        if ts_idx < 0:
+            continue
+        m = ts_re.search(lines[ts_idx])
+        if not m:
+            continue
+        cs = to_sec(m.group(1))
+        ce = to_sec(m.group(2))
+        text_raw = "\n".join(lines[ts_idx + 1 :])
+        for kind in _extract_reaction_tags(text_raw):
+            reactions.append({"time": round(cs, 2), "kind": kind})
         clean_text = _clean_caption_text(text_raw)
         if clean_text and ce > cs:
             segments.append({"start": cs, "end": ce, "text": clean_text})
             for w in _extract_vtt_cue_words(text_raw, cs, ce):
-                if vtt_words and w["start"] < vtt_words[-1]["start"] - 0.02:
-                    continue
-                if vtt_words and w["start"] < vtt_words[-1]["start"] + 0.04:
-                    if w["text"].lower() == vtt_words[-1]["text"].lower():
-                        continue
-                    w["start"] = round(vtt_words[-1]["start"] + 0.04, 3)
-                    w["end"] = max(w["end"], round(w["start"] + 0.04, 3))
-                if vtt_words and w["start"] < vtt_words[-1]["end"]:
-                    vtt_words[-1]["end"] = round(w["start"], 3)
-                vtt_words.append(w)
+                _append_monotonic_word(vtt_words, w["text"], w["start"], w["end"])
 
     segments = _dedupe_rolling_captions(segments)
-    if vtt_words and segments:
-        segments = _clamp_segment_overlaps(_tighten_segments_with_words(segments, vtt_words))
+    if vtt_words:
+        total_seg_words = sum(len(s["text"].split()) for s in segments)
+        has_punct = any(is_sentence_ending_token(w["text"]) for w in vtt_words)
+        rebuilt = (
+            _words_to_segments(vtt_words)
+            if (has_punct and total_seg_words > 0 and len(vtt_words) >= int(total_seg_words * 0.85))
+            else []
+        )
+        if rebuilt:
+            segments = _clamp_segment_overlaps(rebuilt)
+        elif segments:
+            segments = _clamp_segment_overlaps(_tighten_segments_with_words(segments, vtt_words))
     duration = segments[-1]["end"] if segments else 0.0
     result: Dict = {"duration": duration, "segments": segments}
     if vtt_words:
         result["words"] = vtt_words
+    if reactions:
+        result["reactions"] = reactions
     return result
+
+
+def _normalize_lang_base(lang_code: Optional[str]) -> str:
+    raw = str(lang_code or "").strip().lower()
+    if not raw:
+        return ""
+    return raw.split("-")[0].split("_")[0]
+
+
+def _select_best_subtitle_tracks(
+    tracks_map: Optional[Dict[str, Dict[str, Dict[str, str]]]],
+    *,
+    explicit_lang: Optional[str] = None,
+    video_lang: Optional[str] = None,
+) -> List[Tuple[str, str, str]]:
+    """Return prioritized [(lang_key, fmt, url)] preferring original video language over auto-translations."""
+    if not isinstance(tracks_map, dict):
+        return []
+    manual = tracks_map.get("manual") if isinstance(tracks_map.get("manual"), dict) else {}
+    auto = tracks_map.get("auto") if isinstance(tracks_map.get("auto"), dict) else {}
+    if not manual and not auto:
+        return []
+
+    def _find_keys(pool: Dict[str, Dict[str, str]], target: str, *, orig_only: bool = False) -> List[str]:
+        t_low = target.strip().lower()
+        t_base = _normalize_lang_base(t_low)
+        if not t_low:
+            return []
+        exact: List[str] = []
+        regional: List[str] = []
+        for k in pool.keys():
+            kl = k.strip().lower()
+            if orig_only:
+                if kl in (f"{t_low}-orig", f"{t_base}-orig"):
+                    exact.append(k)
+                elif kl.endswith("-orig") and _normalize_lang_base(kl) == t_base:
+                    regional.append(k)
+            else:
+                if kl == t_low or kl == t_base:
+                    exact.append(k)
+                elif _normalize_lang_base(kl) == t_base and not kl.endswith("-orig"):
+                    regional.append(k)
+        return exact + regional
+
+    chosen_keys: List[Tuple[Dict[str, Dict[str, str]], str]] = []
+    seen_pairs: set[Tuple[int, str]] = set()
+
+    def _add(pool: Dict[str, Dict[str, str]], key: str) -> None:
+        pair = (id(pool), key)
+        if key in pool and pair not in seen_pairs:
+            seen_pairs.add(pair)
+            chosen_keys.append((pool, key))
+
+    if explicit_lang:
+        for k in _find_keys(manual, explicit_lang, orig_only=False):
+            _add(manual, k)
+        for k in _find_keys(auto, explicit_lang, orig_only=True):
+            _add(auto, k)
+        for k in _find_keys(auto, explicit_lang, orig_only=False):
+            _add(auto, k)
+    else:
+        v_lang = str(video_lang or "").strip()
+        if v_lang:
+            # Prefer manual captions in original language, then native auto-captions (*-orig), then base auto.
+            for k in _find_keys(manual, v_lang, orig_only=False):
+                _add(manual, k)
+            for k in _find_keys(auto, v_lang, orig_only=True):
+                _add(auto, k)
+            for k in _find_keys(auto, v_lang, orig_only=False):
+                _add(auto, k)
+
+        # Any explicit '-orig' track in auto captions represents the original spoken track (never auto-translated).
+        for k in sorted(auto.keys()):
+            if k.strip().lower().endswith("-orig"):
+                _add(auto, k)
+
+        # Next prefer manual captions in common languages before arbitrary auto-translated tracks.
+        for fallback_l in ("en", "id"):
+            for k in _find_keys(manual, fallback_l, orig_only=False):
+                _add(manual, k)
+        for k in sorted(manual.keys()):
+            _add(manual, k)
+        for fallback_l in ("en", "id"):
+            for k in _find_keys(auto, fallback_l, orig_only=False):
+                _add(auto, k)
+
+    candidates: List[Tuple[str, str, str]] = []
+    seen_urls: set[str] = set()
+    for pool, key in chosen_keys:
+        fmt_map = pool.get(key) or {}
+        for fmt in ("json3", "vtt"):
+            url = str(fmt_map.get(fmt) or "").strip()
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                candidates.append((key, fmt, url))
+    return candidates
+
+
+def _fetch_subtitle_url_with_backoff(
+    url: str,
+    *,
+    fmt: str,
+    timeout: float = 15.0,
+    max_retries: int = 2,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Optional[Dict]:
+    """Download a signed YouTube json3/vtt subtitle URL directly with 429/5xx jitter backoff."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    for attempt in range(max_retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+            if not raw.strip():
+                return None
+            parsed = _parse_json3_content(raw) if fmt == "json3" else _parse_vtt_content(raw)
+            if parsed and parsed.get("segments"):
+                return parsed
+            return None
+        except urllib.error.HTTPError as e:
+            retryable = e.code in (429, 500, 502, 503, 504)
+            if retryable and attempt < max_retries:
+                delay = (1.2 * (2 ** attempt)) + random.uniform(0.2, 0.7)
+                print(
+                    f"[transcribe/subtitles] HTTP {e.code} on {fmt} fetch, backing off {delay:.2f}s (attempt {attempt + 1}/{max_retries})...",
+                    flush=True,
+                )
+                sleep_fn(delay)
+                continue
+            print(f"[transcribe/subtitles] Direct {fmt} HTTP error ({e.code}): {e}", flush=True)
+            return None
+        except Exception as e:
+            if attempt < max_retries:
+                delay = (1.0 * (2 ** attempt)) + random.uniform(0.2, 0.6)
+                print(
+                    f"[transcribe/subtitles] Direct {fmt} fetch error ({e}), retrying in {delay:.2f}s...",
+                    flush=True,
+                )
+                sleep_fn(delay)
+                continue
+            print(f"[transcribe/subtitles] Direct {fmt} fetch failed: {e}", flush=True)
+            return None
+    return None
 
 
 def _try_fetch_native_youtube_subtitles(
     video_url: Optional[str],
     media_path: str,
-    language: Optional[str] = None
+    language: Optional[str] = None,
 ) -> Optional[Dict]:
-    """Check and extract native auto-caption or official subtitles in < 0.5s."""
-    # 1. Check if yt-dlp downloaded any subtitle file (.vtt or .srt) alongside media_path
+    """Check and extract native original-language YouTube captions cleanly without auto-translate mixups."""
+    from .downloader import (
+        _extract_youtube_video_id,
+        _save_download_info_sidecar,
+        get_last_download_info,
+        probe_youtube_metadata,
+        shared_video_cache_dir,
+    )
+
+    vid = _extract_youtube_video_id(video_url or media_path)
+    dl_info = get_last_download_info()
+    info_matches_vid = bool(vid and dl_info and str(dl_info.get("id") or "") == vid)
+    if (
+        vid
+        and not info_matches_vid
+        and media_path
+        and os.path.isfile(media_path)
+        and video_url
+        and str(video_url).startswith(("http://", "https://"))
+    ):
+        try:
+            probed = probe_youtube_metadata(video_url)
+            if probed and str(probed.get("id") or "") == vid:
+                dl_info = probed
+                info_matches_vid = True
+                _save_download_info_sidecar(shared_video_cache_dir(), probed)
+        except Exception:
+            pass
+    video_lang = str(dl_info.get("language") or "").strip() if info_matches_vid else ""
+    video_lang_base = _normalize_lang_base(video_lang)
+    subtitle_tracks = dl_info.get("subtitle_tracks") if info_matches_vid else None
+
+    # 1. Check if yt-dlp already extracted any subtitle file (.json3, .vtt, or .srt) alongside media_path
     if media_path:
         stem = Path(media_path).stem
         parent_dir = Path(media_path).parent
-        langs_pref = [language] if language else ["id", "id-orig", "en", "en-orig"]
+        if language:
+            langs_pref = [language.lower(), f"{_normalize_lang_base(language)}-orig"]
+        elif video_lang_base:
+            langs_pref = list(dict.fromkeys([f"{video_lang_base}-orig", video_lang.lower(), video_lang_base, "en-orig", "id-orig", "en", "id"]))
+        else:
+            langs_pref = ["en-orig", "id-orig", "en", "id"]
+
         def _sort_by_lang(path_obj: Path) -> int:
             fn = path_obj.name.lower()
             for idx, l in enumerate(langs_pref):
                 if f".{l}." in fn or f"-{l}." in fn:
                     return idx
+            if "-orig." in fn:
+                return len(langs_pref)
             return 999
 
-        vtt_candidates = sorted(parent_dir.glob(f"{stem}*.vtt"), key=_sort_by_lang)
-        for sub_file in vtt_candidates:
-            try:
-                with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
-                    parsed = _parse_vtt_content(f.read())
-                if parsed and parsed.get("segments"):
-                    print(f"[transcribe/subtitles] Reused yt-dlp extracted VTT subtitle: {sub_file.name}", flush=True)
-                    return parsed
-            except Exception as e:
-                print(f"[transcribe/subtitles] VTT parse notice: {e}", flush=True)
+        def _is_ytdlp_sidecar(path_obj: Path) -> bool:
+            low = path_obj.name.lower()
+            # Exclude Luna's own STT cache files (*.groq.*, *.whisper.*, *.gemini.*, *.elevenlabs.*)
+            if any(tok in low for tok in (".groq.", ".whisper.", ".gemini.", ".elevenlabs.", ".youtube.")):
+                return False
+            # If video_lang is known, ignore stale sidecars from a mismatched translated language.
+            if video_lang_base and not language:
+                parts = low.split(".")
+                if len(parts) >= 3:
+                    lang_part = parts[-2]
+                    if _normalize_lang_base(lang_part) != video_lang_base:
+                        return False
+            return True
 
-        srt_candidates = sorted(parent_dir.glob(f"{stem}*.srt"), key=_sort_by_lang)
-        for sub_file in srt_candidates:
-            try:
-                parsed = _load_srt_cache(sub_file)
-                if parsed and parsed.get("segments"):
-                    print(f"[transcribe/subtitles] Reused yt-dlp extracted SRT subtitle: {sub_file.name}", flush=True)
-                    return parsed
-            except Exception as e:
-                print(f"[transcribe/subtitles] SRT parse notice: {e}", flush=True)
+        if parent_dir.exists():
+            json3_candidates = sorted(
+                (p for p in parent_dir.glob(f"{stem}.*.json3") if _is_ytdlp_sidecar(p)),
+                key=_sort_by_lang,
+            )
+            for sub_file in json3_candidates:
+                try:
+                    with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
+                        parsed = _parse_json3_content(f.read())
+                    if parsed and parsed.get("segments"):
+                        print(f"[transcribe/subtitles] Reused yt-dlp json3 subtitle: {sub_file.name}", flush=True)
+                        return parsed
+                except Exception as e:
+                    print(f"[transcribe/subtitles] json3 parse notice: {e}", flush=True)
 
-    # 2. Query YouTubeTranscriptApi directly
-    from .downloader import _extract_youtube_video_id
-    vid = _extract_youtube_video_id(video_url or media_path)
+            vtt_candidates = sorted(
+                (p for p in parent_dir.glob(f"{stem}.*.vtt") if _is_ytdlp_sidecar(p)),
+                key=_sort_by_lang,
+            )
+            for sub_file in vtt_candidates:
+                try:
+                    with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
+                        parsed = _parse_vtt_content(f.read())
+                    if parsed and parsed.get("segments"):
+                        print(f"[transcribe/subtitles] Reused yt-dlp extracted VTT subtitle: {sub_file.name}", flush=True)
+                        return parsed
+                except Exception as e:
+                    print(f"[transcribe/subtitles] VTT parse notice: {e}", flush=True)
+
+            srt_candidates = sorted(
+                (p for p in parent_dir.glob(f"{stem}.*.srt") if _is_ytdlp_sidecar(p)),
+                key=_sort_by_lang,
+            )
+            for sub_file in srt_candidates:
+                try:
+                    parsed = _load_srt_cache(sub_file)
+                    if parsed and parsed.get("segments"):
+                        print(f"[transcribe/subtitles] Reused yt-dlp extracted SRT subtitle: {sub_file.name}", flush=True)
+                        return parsed
+                except Exception as e:
+                    print(f"[transcribe/subtitles] SRT parse notice: {e}", flush=True)
+
+    # 2. Fast path: reuse signed json3/vtt subtitle URL directly from extract_info metadata (zero redundant yt-dlp call)
+    if subtitle_tracks:
+        track_candidates = _select_best_subtitle_tracks(
+            subtitle_tracks,
+            explicit_lang=language,
+            video_lang=video_lang,
+        )
+        for lang_key, fmt, track_url in track_candidates[:4]:
+            parsed = _fetch_subtitle_url_with_backoff(track_url, fmt=fmt, timeout=15.0, max_retries=2)
+            if parsed and parsed.get("segments"):
+                print(
+                    f"[transcribe/subtitles] Fetched {fmt} directly from extract_info "
+                    f"(lang={lang_key}, video_lang={video_lang or 'unknown'}, "
+                    f"{len(parsed['segments'])} segments, {len(parsed.get('words') or [])} words)",
+                    flush=True,
+                )
+                return parsed
+
+    # 3. Query YouTubeTranscriptApi directly, respecting original spoken language first
     api_result: Optional[Dict] = None
     api_track_generated = False
+    target_t = None
     if vid:
         try:
             from youtube_transcript_api import YouTubeTranscriptApi
             api = YouTubeTranscriptApi()
             t_list = api.list(vid)
-            target_t = None
-            langs = [language] if language else ["id", "id-orig", "en", "en-orig"]
+            all_tracks = list(t_list)
+
+            if language:
+                langs = [language, f"{_normalize_lang_base(language)}-orig", _normalize_lang_base(language)]
+            elif video_lang_base:
+                langs = list(dict.fromkeys([video_lang, video_lang_base, f"{video_lang_base}-orig"]))
+            else:
+                langs = []
+
             for l in langs:
+                if not l:
+                    continue
                 try:
                     target_t = t_list.find_transcript([l])
                     if target_t:
                         break
                 except Exception:
                     pass
-            if not target_t:
-                all_tracks = list(t_list)
-                pref_prefixes = (f"{language.lower()}",) if language else ("id", "en")
-                # Prefer ID/EN regional variants (e.g. en-US) and non-generated original tracks
-                # before falling back arbitrarily to the first alphabetical foreign language.
-                target_t = next(
-                    (
-                        tr for tr in all_tracks
-                        if any((getattr(tr, "language_code", "") or "").lower().split("-")[0] == p for p in pref_prefixes)
-                    ),
-                    None,
-                ) or next((tr for tr in all_tracks if not getattr(tr, "is_generated", True)), None) or (
-                    all_tracks[0] if all_tracks else None
-                )
+
+            if not target_t and all_tracks:
+                if language:
+                    target_base = _normalize_lang_base(language)
+                    target_t = next(
+                        (tr for tr in all_tracks if _normalize_lang_base(getattr(tr, "language_code", "")) == target_base),
+                        None,
+                    )
+                elif video_lang_base:
+                    target_t = next(
+                        (
+                            tr for tr in all_tracks
+                            if _normalize_lang_base(getattr(tr, "language_code", "")) == video_lang_base
+                            and not getattr(tr, "is_generated", True)
+                        ),
+                        None,
+                    ) or next(
+                        (tr for tr in all_tracks if _normalize_lang_base(getattr(tr, "language_code", "")) == video_lang_base),
+                        None,
+                    )
+                if not target_t:
+                    # Prefer non-generated (manual) original tracks before auto-generated fallback.
+                    target_t = (
+                        next((tr for tr in all_tracks if not getattr(tr, "is_generated", True)), None)
+                        or next((tr for tr in all_tracks if _normalize_lang_base(getattr(tr, "language_code", "")) in ("en", "id")), None)
+                        or all_tracks[0]
+                    )
+
             if target_t:
                 api_track_generated = bool(getattr(target_t, "is_generated", True))
                 data = target_t.fetch()
@@ -512,7 +1044,7 @@ def _try_fetch_native_youtube_subtitles(
         except Exception as e:
             print(f"[transcribe/youtube-api] YouTube native transcript note: {e}", flush=True)
 
-        # 3. Extract VTT via yt-dlp when TranscriptApi failed or when track is auto-generated (VTT preserves inline word timings)
+        # 4. Fallback: extract json3/VTT via yt-dlp with original-language preference & retry backoff
         try:
             from .downloader import _import_ytdlp
             yt_dlp = _import_ytdlp()
@@ -527,47 +1059,100 @@ def _try_fetch_native_youtube_subtitles(
                 out_stem = f"source_{vid}"
 
             sub_template = str(out_dir / f"{out_stem}.%(ext)s")
-            sub_langs = [language] if language else ["id", "id-orig", "en", "en-orig"]
+            detected_orig_lang = video_lang
+            if not detected_orig_lang and not language and target_t is not None:
+                detected_orig_lang = str(getattr(target_t, "language_code", "") or "").strip()
 
-            cookie_file = os.path.join(ROOT_DIR, "cookies.txt")
-            ydl_sub_opts = {
-                "skip_download": True,
-                "writesubtitles": True,
-                "writeautomaticsub": True,
-                "subtitleslangs": sub_langs,
-                "subtitlesformat": "vtt",
-                "outtmpl": sub_template,
-                "socket_timeout": 8,
-                "retries": 1,
-                "quiet": True,
-                "no_warnings": True,
-                "ignoreerrors": True,
-            }
-            if os.path.exists(cookie_file) and os.path.getsize(cookie_file) > 0:
-                ydl_sub_opts["cookiefile"] = cookie_file
+            if language:
+                base_l = _normalize_lang_base(language)
+                sub_langs = list(dict.fromkeys([language, f"{base_l}-orig", base_l]))
+            elif detected_orig_lang:
+                base_l = _normalize_lang_base(detected_orig_lang)
+                sub_langs = list(dict.fromkeys([f"{base_l}-orig", detected_orig_lang, base_l]))
+            else:
+                # Match any original spoken auto-caption (*-orig) first so foreign videos never pull machine-translated ID.
+                sub_langs = [".*-orig", "en-orig", "id-orig", "en", "id"]
 
-            print(f"[transcribe/yt-dlp-subs] Fetching YouTube VTT subtitles for {vid} via yt-dlp...", flush=True)
-            with yt_dlp.YoutubeDL(ydl_sub_opts) as ydl:
-                ydl.download([target_url])
+            cookie_file = youtube_cookie_file(os.path.join(ROOT_DIR, "cookies.txt"))
+            for sub_attempt, fmt_pref in enumerate(("json3/vtt", "vtt")):
+                ydl_sub_opts = {
+                    "skip_download": True,
+                    "writesubtitles": True,
+                    "writeautomaticsub": True,
+                    "subtitleslangs": sub_langs,
+                    "subtitlesformat": fmt_pref,
+                    "outtmpl": sub_template,
+                    "socket_timeout": 15,
+                    "retries": 2,
+                    "sleep_subtitles": 1,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "ignoreerrors": True,
+                }
+                if cookie_file:
+                    ydl_sub_opts["cookiefile"] = cookie_file
 
-            vtt_matches = sorted(
-                out_dir.glob(f"{out_stem}*.vtt"),
-                key=lambda p: 0 if (language and f".{language}." in p.name.lower()) or (".id." in p.name.lower() or "-id." in p.name.lower()) else 1
-            )
-            for sub_file in vtt_matches:
+                print(
+                    f"[transcribe/yt-dlp-subs] Fetching YouTube {fmt_pref} subtitles for {vid} "
+                    f"(langs={sub_langs}, attempt {sub_attempt + 1}/2)...",
+                    flush=True,
+                )
                 try:
-                    with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
-                        parsed = _parse_vtt_content(f.read())
-                    if parsed and parsed.get("segments"):
-                        if not api_result or parsed.get("words"):
-                            print(
-                                f"[transcribe/subtitles] Extracted yt-dlp VTT subtitle: {sub_file.name} "
-                                f"({len(parsed['segments'])} segments, {len(parsed.get('words') or [])} words)",
-                                flush=True,
-                            )
-                            return parsed
-                except Exception as e:
-                    print(f"[transcribe/subtitles] VTT parse notice: {e}", flush=True)
+                    with yt_dlp.YoutubeDL(ydl_sub_opts) as ydl:
+                        ydl.download([target_url])
+                except Exception as dl_exc:
+                    print(f"[transcribe/yt-dlp-subs] attempt {sub_attempt + 1} notice: {dl_exc}", flush=True)
+
+                def _lang_rank(p: Path) -> int:
+                    low = p.name.lower()
+                    if language and (f".{language.lower()}." in low or f".{_normalize_lang_base(language)}-orig." in low):
+                        return 0
+                    if detected_orig_lang:
+                        base_det = _normalize_lang_base(detected_orig_lang)
+                        if f".{base_det}-orig." in low:
+                            return 1
+                        if f".{detected_orig_lang.lower()}." in low or f".{base_det}." in low:
+                            return 2
+                    if "-orig." in low:
+                        return 3
+                    if ".en." in low or ".id." in low:
+                        return 4
+                    return 5
+
+                json3_matches = sorted(out_dir.glob(f"{out_stem}*.json3"), key=_lang_rank)
+                for sub_file in json3_matches:
+                    try:
+                        with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
+                            parsed = _parse_json3_content(f.read())
+                        if parsed and parsed.get("segments"):
+                            if not api_result or parsed.get("words"):
+                                print(
+                                    f"[transcribe/subtitles] Extracted yt-dlp json3 subtitle: {sub_file.name} "
+                                    f"({len(parsed['segments'])} segments, {len(parsed.get('words') or [])} words)",
+                                    flush=True,
+                                )
+                                return parsed
+                    except Exception as e:
+                        print(f"[transcribe/subtitles] json3 parse notice: {e}", flush=True)
+
+                vtt_matches = sorted(out_dir.glob(f"{out_stem}*.vtt"), key=_lang_rank)
+                for sub_file in vtt_matches:
+                    try:
+                        with open(sub_file, "r", encoding="utf-8", errors="ignore") as f:
+                            parsed = _parse_vtt_content(f.read())
+                        if parsed and parsed.get("segments"):
+                            if not api_result or parsed.get("words"):
+                                print(
+                                    f"[transcribe/subtitles] Extracted yt-dlp VTT subtitle: {sub_file.name} "
+                                    f"({len(parsed['segments'])} segments, {len(parsed.get('words') or [])} words)",
+                                    flush=True,
+                                )
+                                return parsed
+                    except Exception as e:
+                        print(f"[transcribe/subtitles] VTT parse notice: {e}", flush=True)
+
+                if sub_attempt == 0:
+                    time.sleep(1.5 + random.uniform(0.2, 0.8))
         except Exception as e:
             print(f"[transcribe/yt-dlp-subs] yt-dlp subtitle extraction notice: {e}", flush=True)
 
@@ -582,24 +1167,57 @@ def _try_fetch_native_youtube_subtitles(
     return None
 
 
+def fetch_native_transcript_only(
+    video_url: str,
+    out_dir: Optional[str] = None,
+    language: Optional[str] = None,
+    on_status: Optional[Callable[[str], None]] = None,
+) -> Optional[Dict]:
+    """Fetch YouTube json3/VTT/TranscriptAPI captions before any full video download."""
+    from .downloader import _extract_youtube_video_id
+
+    vid = _extract_youtube_video_id(video_url)
+    if not vid:
+        return None
+    if on_status:
+        on_status("checking_transcript")
+    cache_anchor = str(Path(out_dir or local_output_dir()) / f"source_{vid}.json3")
+    native = _try_fetch_native_youtube_subtitles(video_url, cache_anchor, language=language)
+    if native and native.get("segments"):
+        native["provider"] = "YouTube json3 Captions" if native.get("words") else "YouTube Subtitle Scraper"
+        if on_status:
+            on_status("transcript_found")
+        return native
+    return None
+
+
 def transcribe_local(
     media_path: str,
     video_url: Optional[str] = None,
     language: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict:
     """Return a transcript for media_path.
 
     Sequence:
       1. Reuses cached transcript if valid.
       2. Checks YouTube native captions (YouTubeTranscriptApi / yt-dlp subtitles) in 0.5s.
-      3. If no native captions, falls back to Groq Whisper Large v3 Turbo (runs in ~2-4s).
-      4. Fallback to faster-whisper local if Groq not configured.
+      3. If no native captions, uses the configured STT provider (or resolves 'auto' fallback).
     """
-    # the cache is scoped to the configured provider and requested language
-    cache_provider = transcribe_provider()
-    cache_path = _transcript_cache_path(media_path, cache_provider, language)
-    if cache_path.exists():
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
+
+    # Check cache for configured provider AND separate YouTube caption cache
+    provider = transcribe_provider()
+    cache_provider = "youtube" if provider == "youtube" else provider
+    cache_candidates = [_transcript_cache_path(media_path, cache_provider, language)]
+    if provider == "auto":
+        cache_candidates.insert(0, _transcript_cache_path(media_path, "youtube", language))
+
+    for cache_path in cache_candidates:
+        if not cache_path.exists():
+            continue
         source_mtime = os.path.getmtime(media_path)
         cache_mtime = cache_path.stat().st_mtime
         if cache_mtime >= source_mtime:
@@ -607,7 +1225,6 @@ def transcribe_local(
             try:
                 cached = _load_srt_cache(cache_path)
             except (OSError, ValueError) as e:
-                # corrupt timestamps or unreadable text: drop it and transcribe again
                 print(f"[transcribe/local] cached transcript is invalid ({e}), deleting: {cache_path}", flush=True)
                 cache_path.unlink(missing_ok=True)
                 cached = None
@@ -625,42 +1242,73 @@ def transcribe_local(
                         on_status("transcript_found")
                     return cached
 
-    # Step 1: Check YouTube native transcript
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
+
+    # Step 1: Check YouTube native transcript (fast & free)
     if on_status:
         on_status("checking_transcript")
 
     native_transcript = _try_fetch_native_youtube_subtitles(video_url, media_path, language=language)
     if native_transcript and native_transcript.get("segments"):
-        native_transcript["provider"] = "YouTube Subtitle Scraper"
+        native_transcript["provider"] = (
+            "YouTube json3 Captions" if native_transcript.get("words") else "YouTube Captions"
+        )
         if on_status:
             on_status("transcript_found")
-        _write_srt_cache(media_path, native_transcript, cache_provider, language)
+        _write_srt_cache(media_path, native_transcript, "youtube", language)
         return native_transcript
 
-    # Step 2: Native not found, fallback to Groq Whisper
-    if on_status:
-        on_status("transcribing_groq")
+    if provider == "youtube":
+        raise RuntimeError(
+            "No YouTube captions found for this video. Switch Transcription provider in Settings "
+            "to Auto (YouTube Captions First), Local Whisper, or a cloud speech-to-text provider."
+        )
 
-    provider = transcribe_provider()
-    if provider == "groq":
-        transcript = _transcribe_local_groq(media_path, language=language, on_status=on_status)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
+
+    # Step 2: Native not found, resolve fallback STT engine
+    effective_stt = provider
+    if effective_stt == "auto":
+        if os.getenv("GROQ_API_KEY", "").strip():
+            effective_stt = "groq"
+        elif os.getenv("ELEVENLABS_API_KEY", "").strip():
+            effective_stt = "elevenlabs"
+        elif os.getenv("GEMINI_API_KEY", "").strip():
+            effective_stt = "gemini"
+        else:
+            effective_stt = "whisper"
+
+    cancel_kw = {"cancel_event": cancel_event} if cancel_event is not None else {}
+
+    if effective_stt == "groq":
+        if on_status:
+            on_status("transcribing_groq")
+        transcript = _transcribe_local_groq(media_path, language=language, on_status=on_status, **cancel_kw)
         transcript["provider"] = "Groq Cloud Whisper"
-    elif provider == "gemini":
-        transcript = _transcribe_local_gemini(media_path, language=language, on_status=on_status)
+    elif effective_stt == "gemini":
+        if on_status:
+            on_status("transcribing_gemini")
+        transcript = _transcribe_local_gemini(media_path, language=language, on_status=on_status, **cancel_kw)
         transcript["provider"] = "Gemini AI"
-    elif provider == "elevenlabs":
-        transcript = _transcribe_local_elevenlabs(media_path, language=language, on_status=on_status)
+    elif effective_stt == "elevenlabs":
+        if on_status:
+            on_status("transcribing_elevenlabs")
+        transcript = _transcribe_local_elevenlabs(media_path, language=language, on_status=on_status, **cancel_kw)
         transcript["provider"] = "ElevenLabs Scribe"
-    elif provider == "whisper":
-        transcript = _transcribe_local_whisper(media_path, language=language)
+    elif effective_stt == "whisper":
+        if on_status:
+            on_status("transcribing_local")
+        transcript = _transcribe_local_whisper(media_path, language=language, **cancel_kw)
         transcript["provider"] = "Faster-Whisper Local"
     else:
         raise RuntimeError(
             f"Unknown LOCAL_TRANSCRIBE_PROVIDER={provider!r}. "
-            "Use 'groq', 'gemini', 'elevenlabs', or 'whisper'."
+            "Use 'auto', 'youtube', 'groq', 'gemini', 'elevenlabs', or 'whisper'."
         )
 
-    cache_path = _write_srt_cache(media_path, transcript, cache_provider, language)
+    cache_path = _write_srt_cache(media_path, transcript, effective_stt, language)
     print(f"[transcribe/local] wrote cache: {cache_path} (provider: {transcript.get('provider')})", flush=True)
     return transcript
 
@@ -688,10 +1336,47 @@ def _extract_compressed_audio(media_path: str, out_path: str) -> None:
     _run_ffmpeg(cmd)
 
 
+GROQ_CHUNK_SECONDS = 1200  # 20 minutes at 24kbps opus is ~3.6 MB, well under Groq's 25 MB limit
+
+
+def _split_ogg_chunks(audio_path: str, tmp_dir: str, chunk_seconds: int = GROQ_CHUNK_SECONDS) -> List[Tuple[str, float]]:
+    """Split oversized compressed audio into smaller Opus chunks with start offsets."""
+    try:
+        duration = _probe_media_duration(audio_path)
+    except Exception:
+        return []
+    if duration <= chunk_seconds:
+        return [(audio_path, 0.0)]
+    chunks: List[Tuple[str, float]] = []
+    offset = 0.0
+    index = 0
+    while offset < duration:
+        chunk_path = os.path.join(tmp_dir, f"groq_chunk_{index:03d}.ogg")
+        try:
+            _run_ffmpeg([
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-ss", f"{offset:.3f}",
+                "-i", audio_path,
+                "-t", f"{chunk_seconds:.3f}",
+                "-vn", "-ac", "1", "-ar", "16000",
+                "-c:a", "libopus", "-b:a", "24k",
+                chunk_path,
+            ])
+        except RuntimeError:
+            return []
+        if not os.path.exists(chunk_path) or os.path.getsize(chunk_path) == 0:
+            return []
+        chunks.append((chunk_path, offset))
+        offset += chunk_seconds
+        index += 1
+    return chunks
+
+
 def _transcribe_local_groq(
     media_path: str,
     language: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict:
     """Transcribe via Groq's hosted Whisper Large v3 Turbo (fast, needs GROQ_API_KEY).
 
@@ -703,10 +1388,18 @@ def _transcribe_local_groq(
 
     from .config import groq_base_url, groq_whisper_model, require_groq_key
 
+    # Validate Groq API key upfront before spending time extracting audio
+    groq_api_key = require_groq_key()
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
     if on_status:
         on_status("extracting_audio")
 
     groq_model_name = groq_whisper_model()
+    segments: List[Dict] = []
+    words: List[Dict] = []
+    total_duration = 0.0
+
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_path = os.path.join(tmpdir, "audio.ogg")
         _extract_compressed_audio(media_path, audio_path)
@@ -714,58 +1407,80 @@ def _transcribe_local_groq(
         audio_size = os.path.getsize(audio_path)
         print(f"[transcribe/local] extracted audio: {audio_size / 1024 / 1024:.1f} MB", flush=True)
 
+        chunks: List[Tuple[str, float]]
         if audio_size > GROQ_FREE_TIER_MAX_BYTES:
-            raise RuntimeError(
-                f"Extracted audio ({audio_size / 1024 / 1024:.1f} MB) still exceeds "
-                f"the Groq free-tier upload limit (25 MB). The video may be too long "
-                f"for cloud transcription — set LOCAL_TRANSCRIBE_PROVIDER=whisper in "
-                f".env for local transcription, or use a shorter video."
-            )
+            chunks = _split_ogg_chunks(audio_path, tmpdir)
+            if not chunks or any(os.path.getsize(p) > GROQ_FREE_TIER_MAX_BYTES for p, _ in chunks):
+                raise RuntimeError(
+                    f"Extracted audio ({audio_size / 1024 / 1024:.1f} MB) exceeds "
+                    f"the Groq upload limit (25 MB). Switch Transcription provider in Settings "
+                    f"to Auto (YouTube Captions First) or Local Whisper for very long videos."
+                )
+            print(f"[transcribe/local] split long audio into {len(chunks)} Groq chunks", flush=True)
+        else:
+            chunks = [(audio_path, 0.0)]
 
         if on_status:
             on_status("uploading")
 
         print(f"[transcribe/local] groq model={groq_model_name}", flush=True)
-        client = OpenAI(api_key=require_groq_key(), base_url=groq_base_url())
+        client = OpenAI(api_key=groq_api_key, base_url=groq_base_url())
 
-        try:
-            with open(audio_path, "rb") as f:
-                response = client.audio.transcriptions.create(
-                    file=f,
-                    model=groq_model_name,
-                    language=language,
-                    response_format="verbose_json",
-                    timestamp_granularities=["word", "segment"],
-                )
-        except Exception as err:
-            if "timestamp_granularities" not in str(err).lower():
-                raise
-            with open(audio_path, "rb") as f:
-                response = client.audio.transcriptions.create(
-                    file=f,
-                    model=groq_model_name,
-                    language=language,
-                    response_format="verbose_json",
-                    timestamp_granularities=["segment"],
-                )
+        for chunk_path, offset in chunks:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("CANCELLED_BY_USER")
+            try:
+                with open(chunk_path, "rb") as f:
+                    response = client.audio.transcriptions.create(
+                        file=f,
+                        model=groq_model_name,
+                        language=language,
+                        response_format="verbose_json",
+                        timestamp_granularities=["word", "segment"],
+                    )
+            except Exception as err:
+                if "timestamp_granularities" not in str(err).lower():
+                    raise
+                with open(chunk_path, "rb") as f:
+                    response = client.audio.transcriptions.create(
+                        file=f,
+                        model=groq_model_name,
+                        language=language,
+                        response_format="verbose_json",
+                        timestamp_granularities=["segment"],
+                    )
 
-    raw_segments = getattr(response, "segments", None) or []
-    raw_words = getattr(response, "words", None) or []
-    words = _normalize_word_items(raw_words)
-    segments = [
-        {
-            "start": float(s["start"] if isinstance(s, dict) else s.start),
-            "end": float(s["end"] if isinstance(s, dict) else s.end),
-            "text": str(s["text"] if isinstance(s, dict) else s.text).strip(),
-        }
-        for s in raw_segments
-        if str(s["text"] if isinstance(s, dict) else s.text).strip()
-    ]
-    if segments and words:
-        segments = _tighten_segments_with_words(segments, words)
-    elif not segments and words:
-        segments = _words_to_segments(words)
-    duration = float(getattr(response, "duration", 0.0) or 0.0) or (
+            raw_segments = getattr(response, "segments", None) or []
+            raw_words = getattr(response, "words", None) or []
+            chunk_words = _normalize_word_items(raw_words)
+            if offset > 0.0:
+                chunk_words = [
+                    {
+                        "start": round(w["start"] + offset, 3),
+                        "end": round(w["end"] + offset, 3),
+                        "text": w["text"],
+                    }
+                    for w in chunk_words
+                ]
+            chunk_segs = [
+                {
+                    "start": round(float(s["start"] if isinstance(s, dict) else s.start) + offset, 3),
+                    "end": round(float(s["end"] if isinstance(s, dict) else s.end) + offset, 3),
+                    "text": str(s["text"] if isinstance(s, dict) else s.text).strip(),
+                }
+                for s in raw_segments
+                if str(s["text"] if isinstance(s, dict) else s.text).strip()
+            ]
+            if chunk_segs and chunk_words:
+                chunk_segs = _tighten_segments_with_words(chunk_segs, chunk_words)
+            elif not chunk_segs and chunk_words:
+                chunk_segs = _words_to_segments(chunk_words)
+            segments.extend(chunk_segs)
+            words.extend(chunk_words)
+            chunk_dur = float(getattr(response, "duration", 0.0) or 0.0)
+            total_duration = max(total_duration, offset + chunk_dur)
+
+    duration = total_duration or (
         segments[-1]["end"] if segments else (words[-1]["end"] if words else 0.0)
     )
     print(
@@ -849,6 +1564,7 @@ def _transcribe_local_elevenlabs(
     media_path: str,
     language: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict:
     """Transcribe via ElevenLabs Scribe speech-to-text (needs ELEVENLABS_API_KEY)."""
     import requests
@@ -856,6 +1572,8 @@ def _transcribe_local_elevenlabs(
     from .config import elevenlabs_base_url, elevenlabs_stt_model, require_elevenlabs_key
 
     api_key = require_elevenlabs_key()
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
     model_id = elevenlabs_stt_model()
 
     if on_status:
@@ -904,7 +1622,11 @@ def _transcribe_local_elevenlabs(
 
 
 
-def _transcribe_local_whisper(media_path: str, language: Optional[str] = None) -> Dict:
+def _transcribe_local_whisper(
+    media_path: str,
+    language: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> Dict:
     """Run faster-whisper on this machine (CPU or CUDA GPU if available)."""
 
     try:
@@ -914,6 +1636,9 @@ def _transcribe_local_whisper(media_path: str, language: Optional[str] = None) -
             "faster-whisper is required for --mode local. Install it with:\n"
             "    pip install -r requirements-whisper.txt"
         ) from e
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
 
     device = _resolve_device()
     compute_type = "float16" if device == "cuda" else "int8"
@@ -941,6 +1666,8 @@ def _transcribe_local_whisper(media_path: str, language: Optional[str] = None) -
     words: List[Dict] = []
     total_dur = getattr(info, "duration", 0.0)
     for s in segments_iter:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CANCELLED_BY_USER")
         if total_dur > 0:
             pct = (float(s.end) / float(total_dur)) * 100
             print(f"[transcribe/local] {s.end:.1f}s / {total_dur:.1f}s ({pct:.1f}%)", flush=True)
@@ -1023,6 +1750,7 @@ def _transcribe_local_gemini(
     media_path: str,
     language: Optional[str] = None,
     on_status: Optional[Callable[[str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict:
     """Transcribe audio using Gemini Multimodal Audio API, one <=10 min chunk per request."""
     try:
@@ -1032,6 +1760,11 @@ def _transcribe_local_gemini(
             "google-genai is required for LOCAL_TRANSCRIBE_PROVIDER=gemini. Install it with:\n"
             "    pip install google-genai"
         ) from e
+
+    # Validate Gemini API key upfront before spending time extracting audio
+    gemini_api_key = require_gemini_key()
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("CANCELLED_BY_USER")
 
     if on_status:
         on_status("extracting_audio")
@@ -1081,13 +1814,15 @@ Rules:
 
         from .llm import GEMINI_AUDIO_TIMEOUT_MS, build_gemini_client
 
-        client = build_gemini_client(require_gemini_key(), timeout_ms=GEMINI_AUDIO_TIMEOUT_MS)
+        client = build_gemini_client(gemini_api_key, timeout_ms=GEMINI_AUDIO_TIMEOUT_MS)
         model_name = gemini_model()
         segments: List[Dict] = []
         total_duration = 0.0
         uploaded_names: List[str] = []
         try:
             for chunk_index, (chunk_path, offset) in enumerate(chunks, 1):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("CANCELLED_BY_USER")
                 if on_status:
                     on_status("uploading")
                 print(
@@ -1100,6 +1835,8 @@ Rules:
                 # Wait for file to become ACTIVE if still processing
                 import time
                 for _ in range(30):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise RuntimeError("CANCELLED_BY_USER")
                     if not uploaded_file.state or uploaded_file.state.name == "ACTIVE":
                         break
                     if uploaded_file.state.name == "FAILED":
@@ -1127,6 +1864,7 @@ Rules:
                             max_output_tokens=8192,
                         ),
                         log_prefix="[transcribe/gemini]",
+                        cancel_event=cancel_event,
                     )
                     raw_text = response.text or "{}"
                     clean_json = re.sub(r"^```(?:json)?\s*", "", raw_text.strip(), flags=re.MULTILINE)

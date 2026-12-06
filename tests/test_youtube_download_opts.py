@@ -39,7 +39,7 @@ class TestYoutubeDownloadOpts(unittest.TestCase):
             with self.assertRaises(_Captured):
                 downloader.download_youtube_local("https://www.youtube.com/watch?v=aqz-KE-bpKQ", out_dir=out)
         self.assert_tuning_with_warnings(seen)
-        self.assertEqual(seen["format_sort"], ["lang", "res", "proto:https", "+vbr"])
+        self.assertEqual(seen["format_sort"], ["lang", "res", "fps", "proto:https", "vbr"])
         self.assertIn("height<=1080", seen["format"])
         self.assertIn("bestaudio[format_note*=original]", seen["format"])
 

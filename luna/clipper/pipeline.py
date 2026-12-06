@@ -2,15 +2,129 @@
 # This file is part of Luna's clip pipeline. See luna/clipper/LICENSE and
 # THIRD_PARTY_NOTICES.md for the upstream notice.
 
-"""End-to-end orchestrator: yt-dlp, transcription, LLM ranking, then ffmpeg/opencv rendering."""
+"""End-to-end orchestrator: fast partial/full yt-dlp, json3/Whisper transcription, hybrid ranking, GPU rendering."""
+import subprocess
 import threading
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .clipper import crop_highlights_local
-from .downloader import download_youtube_local, get_last_download_info, reset_last_download_info
+from .config import llm_provider
+from .downloader import (
+    ActiveLivestreamError,
+    _extract_youtube_video_id,
+    _load_download_info_sidecar,
+    _resolve_local_path,
+    download_audio_only,
+    download_clip_sections,
+    download_youtube_local,
+    get_last_download_info,
+    probe_youtube_metadata,
+    reset_last_download_info,
+    shared_video_cache_dir,
+)
 from .highlights import get_highlights
 from .llm import call_llm
-from .transcriber import transcribe_local
+from .transcriber import fetch_native_transcript_only, transcribe_local
+
+
+FAST_PARTIAL_MIN_DURATION_S = 600.0
+CUSTOM_CLIPS_LONG_VIDEO_THRESHOLD = 10
+CUSTOM_CLIPS_MIN_DURATION_S = 1800.0
+MAX_CUSTOM_CLIPS = 15
+_CROP_UPGRADE_RATIOS = ("9:16", "3:4", "1:1")
+
+
+def _probe_local_media_duration(path: str) -> float:
+    """Quickly probe media file duration in seconds via ffprobe."""
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "csv=p=0",
+                path,
+            ],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        return float((res.stdout or "").strip() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def validate_clip_count_for_duration(num_clips: int, duration_seconds: Optional[float]) -> None:
+    """Strictly reject >10 clips whenever video duration is <= 30 minutes (1800s)."""
+    if int(num_clips) <= CUSTOM_CLIPS_LONG_VIDEO_THRESHOLD:
+        return
+    if duration_seconds is None:
+        return
+    dur = float(duration_seconds)
+    if dur > 0.0 and dur <= CUSTOM_CLIPS_MIN_DURATION_S:
+        mins = int(dur // 60)
+        secs = int(round(dur % 60))
+        raise ValueError(
+            f"Custom clip count above 10 ({num_clips} clips) requires a video longer than 30 minutes "
+            f"(this video is {mins}m {secs}s). Choose 10 clips or fewer."
+        )
+
+
+def _highlight_sort_key(h: Dict) -> float:
+    if h.get("score") is not None:
+        return float(h["score"])
+    if h.get("_rank_score") is not None:
+        return float(h["_rank_score"])
+    return 0.0
+
+
+def _resolve_source_download_fmt(download_format: str, aspect_ratio: str) -> str:
+    """Use 1080p source when rendering 720p vertical/portrait/square crops so source pixels stay sharp."""
+    norm_fmt = str(download_format or "1080").strip().lower()
+    if norm_fmt in ("720", "720p") and str(aspect_ratio or "").strip() in _CROP_UPGRADE_RATIOS:
+        return "1080"
+    return download_format
+
+
+def _attach_partial_sections(top: List[Dict], sections: List[Dict]) -> Tuple[List[Dict], bool]:
+    """Attach covering section paths + source offsets per clip or per compilation segment."""
+    def _covers(sec: Dict, rs: float, re_ts: float) -> bool:
+        cov_s = float(sec.get("cover_start", sec["start"]))
+        cov_e = float(sec["end"])
+        return cov_s <= rs + 0.25 and re_ts <= cov_e + 0.5
+
+    enriched: List[Dict] = []
+    for h in top:
+        raw_segs = h.get("segments")
+        if isinstance(raw_segs, list) and len(raw_segs) >= 2:
+            seg_sources: List[Tuple[str, float, float]] = []
+            for seg in raw_segs:
+                rs = float(seg["start"])
+                re_ts = float(seg["end"])
+                match_seg = next((sec for sec in sections if _covers(sec, rs, re_ts)), None)
+                if not match_seg:
+                    return top, False
+                offset = float(match_seg["start"])
+                sec_dur = max(0.5, float(match_seg["end"]) - offset)
+                rel_s = round(max(0.0, rs - offset), 3)
+                rel_e = round(min(sec_dur, max(rel_s + 0.2, re_ts - offset)), 3)
+                seg_sources.append((
+                    str(match_seg["path"]),
+                    rel_s,
+                    rel_e,
+                ))
+            enriched.append({
+                **h,
+                "_section_path": seg_sources[0][0],
+                "_section_offset": 0.0,
+                "_segment_sources": seg_sources,
+            })
+            continue
+
+        req_s = float(h["start_time"])
+        req_e = float(h["end_time"])
+        match = next((sec for sec in sections if _covers(sec, req_s, req_e)), None)
+        if not match:
+            return top, False
+        enriched.append({**h, "_section_path": match["path"], "_section_offset": match["start"]})
+    return enriched, True
 
 
 def generate_shorts(
@@ -25,42 +139,213 @@ def generate_shorts(
     out_dir: Optional[str] = None,
     progress_hook: Optional[Callable] = None,
     cancel_event: Optional[threading.Event] = None,
+    *,
+    fast_mode: bool = False,
+    zero_api: Optional[bool] = None,
+    focus_prompt: Optional[str] = None,
+    compile_mode: bool = False,
+    hook_5s: bool = False,
+    framing_mode: str = "auto",
+    burn_captions: bool = False,
+    clip_duration_mode: str = "auto",
+    min_clip_sec: int = 40,
+    max_clip_sec: int = 55,
 ) -> Dict:
     """Run the full pipeline and return a structured result."""
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("CANCELLED_BY_USER")
-    # downloader keeps the metadata as a process global: clear it before the
-    # download so a reused local file or cached download cannot inherit the
-    # previous job's title
-    reset_last_download_info()
-    source_path = download_youtube_local(
-        youtube_url, fmt=download_format, out_dir=out_dir, progress_hook=progress_hook
-    )
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("CANCELLED_BY_USER")
-    transcript = transcribe_local(source_path, video_url=youtube_url, language=language, on_status=on_status)
-    if not transcript["segments"]:
+    reset_last_download_info()
+    source_path: Optional[str] = None
+    audio_path: Optional[str] = None
+    transcript: Optional[Dict] = None
+    meta_info: Dict = {}
+
+    vid = _extract_youtube_video_id(youtube_url)
+    local_src = _resolve_local_path(youtube_url)
+    is_remote_yt = bool(vid) and not local_src
+    needs_duration_precheck = int(num_clips) > CUSTOM_CLIPS_LONG_VIDEO_THRESHOLD
+
+    if is_remote_yt and (fast_mode or needs_duration_precheck):
+        cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid) if vid else None
+        if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
+            meta_info = cached_meta
+        else:
+            try:
+                meta_info = probe_youtube_metadata(youtube_url)
+            except ActiveLivestreamError:
+                raise
+            except Exception as meta_err:
+                print(f"[pipeline/fast] metadata probe fell back to full download ({meta_err})", flush=True)
+                meta_info = {}
+
+    dur_meta = float(meta_info.get("duration") or 0.0)
+    if needs_duration_precheck:
+        pre_dur = dur_meta
+        if pre_dur <= 0.0 and local_src:
+            pre_dur = _probe_local_media_duration(local_src)
+        validate_clip_count_for_duration(num_clips, pre_dur)
+
+    use_partial_flow = bool(fast_mode and is_remote_yt and dur_meta >= FAST_PARTIAL_MIN_DURATION_S)
+
+    if use_partial_flow:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CANCELLED_BY_USER")
+        if on_status:
+            on_status("checking_transcript")
+        transcript = fetch_native_transcript_only(
+            youtube_url, out_dir=out_dir, language=language, on_status=None
+        )
+        has_native_subs = bool(transcript and transcript.get("segments"))
+        has_heatmap = bool(meta_info.get("heatmap"))
+        effective_zero_api = bool(zero_api) or (zero_api is None and llm_provider() == "local")
+        need_audio = (not has_native_subs) or (effective_zero_api and not has_heatmap and dur_meta <= 1800.0)
+        if need_audio:
+            if on_status:
+                on_status("downloading")
+            try:
+                audio_path = download_audio_only(youtube_url, out_dir=out_dir, progress_hook=progress_hook)
+            except ActiveLivestreamError:
+                raise
+            except Exception as aud_err:
+                print(f"[pipeline/fast] audio-only stream notice: {aud_err}", flush=True)
+                audio_path = None
+        if has_native_subs:
+            if on_status:
+                on_status("transcript_found")
+        elif audio_path:
+            tx_kw = {"cancel_event": cancel_event} if cancel_event is not None else {}
+            transcript = transcribe_local(audio_path, video_url=youtube_url, language=language, on_status=on_status, **tx_kw)
+
+        if not transcript or not transcript.get("segments"):
+            # Fall back to standard full download if partial caption/audio path cannot produce a transcript
+            use_partial_flow = False
+
+    source_download_fmt = _resolve_source_download_fmt(download_format, aspect_ratio)
+
+    if not use_partial_flow:
+        source_path = download_youtube_local(
+            youtube_url, fmt=source_download_fmt, out_dir=out_dir, progress_hook=progress_hook
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("CANCELLED_BY_USER")
+        tx_kw = {"cancel_event": cancel_event} if cancel_event is not None else {}
+        transcript = transcribe_local(source_path, video_url=youtube_url, language=language, on_status=on_status, **tx_kw)
+
+    if not transcript or not transcript.get("segments"):
         raise RuntimeError(
             "Whisper produced no segments. The video may have no detectable speech."
         )
+
+    info = get_last_download_info() or meta_info
+    heatmap = info.get("heatmap") or meta_info.get("heatmap") or []
+
+    if needs_duration_precheck:
+        resolved_dur = float(
+            info.get("duration")
+            or meta_info.get("duration")
+            or transcript.get("duration")
+            or 0.0
+        )
+        validate_clip_count_for_duration(num_clips, resolved_dur)
 
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("CANCELLED_BY_USER")
     if on_status:
         on_status("ranking_highlights")
+
+    if str(clip_duration_mode or "auto").strip().lower() == "custom":
+        eff_min_clip_s = float(max(35, min(85, int(min_clip_sec))))
+        eff_max_clip_s = float(max(int(eff_min_clip_s) + 5, min(90, int(max_clip_sec))))
+    else:
+        eff_min_clip_s = 40.0
+        eff_max_clip_s = 55.0
+
+    hl_kwargs: Dict = {
+        "min_clip_s": eff_min_clip_s,
+        "max_clip_s": eff_max_clip_s,
+        "polish_boundaries": True,
+    }
+    if heatmap:
+        hl_kwargs["heatmap"] = heatmap
+    if focus_prompt:
+        hl_kwargs["focus_prompt"] = focus_prompt
+    if compile_mode:
+        hl_kwargs["compile_mode"] = True
+    effective_zero_api = bool(zero_api) or (zero_api is None and llm_provider() == "local")
+    if effective_zero_api:
+        hl_kwargs["zero_api"] = True
+    elif zero_api is False:
+        hl_kwargs["zero_api"] = False
+    analysis_media = audio_path or source_path
+    if analysis_media and zero_api is not False:
+        hl_kwargs["media_path"] = analysis_media
+
     highlights_result = get_highlights(
         transcript,
         num_clips=num_clips,
         llm_fn=call_llm,
         clip_language=clip_language,
         cancel_event=cancel_event,
+        **hl_kwargs,
     )
     all_highlights: List[Dict] = highlights_result.get("highlights", [])
     if not all_highlights:
         raise RuntimeError("Highlight generator returned zero clips.")
 
-    top = sorted(all_highlights, key=lambda h: int(h.get("score", 0)), reverse=True)[:num_clips]
+    top_sorted = sorted(all_highlights, key=_highlight_sort_key, reverse=True)[:num_clips]
+    top = [{k: v for k, v in h.items() if k != "_rank_score"} for h in top_sorted]
+    all_highlights = [{k: v for k, v in h.items() if k != "_rank_score"} for h in all_highlights]
+
+    used_partial_sections = False
+    if use_partial_flow and not source_path:
+        if on_status:
+            on_status("fetching_sections")
+
+        def _on_section_progress(done: int, total: int):
+            if on_status:
+                on_status(f"fetching_sections_{done}_{total}")
+
+        spans: List[Tuple[float, float]] = []
+        for h in top:
+            raw_segs = h.get("segments")
+            if isinstance(raw_segs, list) and len(raw_segs) >= 2:
+                spans.extend((float(s["start"]), float(s["end"])) for s in raw_segs)
+            else:
+                spans.append((float(h["start_time"]), float(h["end_time"])))
+        try:
+            sections = download_clip_sections(
+                youtube_url,
+                spans,
+                fmt=source_download_fmt,
+                out_dir=out_dir,
+                duration=dur_meta,
+                reference_audio_path=audio_path,
+                progress_hook=None,
+                cancel_event=cancel_event,
+                on_section_progress=_on_section_progress,
+            )
+            top, all_covered = _attach_partial_sections(top, sections)
+            if all_covered and sections:
+                source_path = sections[0]["path"]
+                used_partial_sections = True
+            else:
+                source_path = None
+        except ActiveLivestreamError:
+            raise
+        except Exception as sec_err:
+            if str(sec_err) == "CANCELLED_BY_USER":
+                raise
+            print(f"[pipeline/fast] section download fallback to full video: {sec_err}", flush=True)
+            source_path = None
+
+        if not source_path:
+            if on_status:
+                on_status("downloading")
+            source_path = download_youtube_local(
+                youtube_url, fmt=source_download_fmt, out_dir=out_dir, progress_hook=progress_hook
+            )
+
     print(f"[pipeline] cropping {len(top)} of {len(all_highlights)} candidates", flush=True)
 
     if cancel_event is not None and cancel_event.is_set():
@@ -72,26 +357,67 @@ def generate_shorts(
         if on_status:
             on_status(f"rendering_{done}_{total}")
 
+    crop_kwargs: Dict = {}
+    if framing_mode != "auto":
+        crop_kwargs["framing_mode"] = framing_mode
+    if download_format:
+        crop_kwargs["target_quality"] = download_format
+    if transcript.get("segments") or transcript.get("words"):
+        crop_kwargs["sidecar_segments"] = transcript.get("segments") or []
+        crop_kwargs["sidecar_words"] = transcript.get("words") or []
+
     shorts = crop_highlights_local(
-        source_path, top, aspect_ratio=aspect_ratio, out_dir=out_dir, use_face_detect=use_face_detect, on_progress=_on_clip_progress,
-        # Subtitles are burned into the clip by the renderer. They were causing good
-        # videos to fail, so the pipeline does not pass cues at all for now.
-        transcript_segments=[],
+        source_path,
+        top,
+        aspect_ratio=aspect_ratio,
+        out_dir=out_dir,
+        use_face_detect=use_face_detect,
+        on_progress=_on_clip_progress,
+        # Keep AI clips clean by default so Luna Studio stays the single non-destructive caption editor.
+        transcript_segments=(transcript.get("segments") or []) if burn_captions else [],
         cancel_event=cancel_event,
+        **crop_kwargs,
     )
 
-    # A job with no clips must fail visibly instead of reporting success with an empty result.
-    if not any(s.get("clip_url") for s in shorts):
+    successful_shorts = [s for s in shorts if s.get("clip_url")]
+    if not successful_shorts:
         errors = [s["error"] for s in shorts if s.get("error")]
         raise RuntimeError(f"All clips failed to render: {errors[0] if errors else 'unknown error'}")
 
-    info = get_last_download_info()
+    requested_clips = max(1, int(num_clips))
+    generated_clips = len(successful_shorts)
+    failed_clips = len(shorts) - generated_clips
+    clip_count_note = ""
+    if generated_clips < requested_clips:
+        if failed_clips > 0:
+            clip_count_note = (
+                f"Generated {generated_clips} of {requested_clips} requested clips "
+                f"({failed_clips} failed to render)."
+            )
+        else:
+            clip_count_note = (
+                f"Generated {generated_clips} of {requested_clips} requested clips "
+                "(video duration or non-overlapping segment limits reached)."
+            )
+
+    final_info = get_last_download_info() or info or meta_info
+    scoring_mode = "local" if effective_zero_api else llm_provider()
     return {
         "source_video_url": source_path,
         "transcript": transcript,
         "highlights": all_highlights,
         "shorts": shorts,
-        "title": info.get("title", ""),
-        "channel": info.get("channel") or info.get("uploader", ""),
-        "transcribe_provider": transcript.get("provider", "Groq Cloud Whisper"),
+        "requested_clips": requested_clips,
+        "generated_clips": generated_clips,
+        "failed_clips": failed_clips,
+        "clip_count_note": clip_count_note,
+        "title": final_info.get("title", ""),
+        "channel": final_info.get("channel") or final_info.get("uploader", ""),
+        "transcribe_provider": transcript.get("provider", "YouTube Captions"),
+        "scoring_mode": scoring_mode,
+        "download_mode": "fast_partial" if used_partial_sections else "full",
+        "framing_mode": framing_mode,
+        "hook_5s": False,
+        "burn_captions": bool(burn_captions),
+        "heatmap": heatmap,
     }

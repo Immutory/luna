@@ -231,6 +231,174 @@
     .export-pill-btn:hover { background: #e5e5e5; }
     .export-pill-btn:disabled { opacity: 0.6; pointer-events: none; }
 
+    .studio-switch-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+      width: 32px;
+      height: 18px;
+      padding: 0;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: pointer;
+      transition: background-color 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease;
+    }
+
+    .studio-switch-btn:hover {
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+
+    .studio-switch-knob {
+      width: 12px;
+      height: 12px;
+      border-radius: 9999px;
+      background: #a3a3a3;
+      transform: translateX(2px);
+      transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms ease;
+    }
+
+    .studio-switch-btn.is-on {
+      background: #ffffff;
+      border-color: #ffffff;
+    }
+
+    .studio-switch-btn.is-on .studio-switch-knob {
+      background: #0a0a0a;
+      transform: translateX(16px);
+    }
+
+    .studio-select-btn {
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 8px;
+      background: #1a1a1a;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #e5e5e5;
+      font-family: 'Inter', sans-serif;
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .studio-select-btn:hover,
+    .studio-select-btn[aria-expanded="true"] {
+      background: #242424;
+      border-color: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+
+    .studio-select-chevron {
+      width: 12px;
+      height: 12px;
+      color: #8a8a8a;
+      flex-shrink: 0;
+      transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
+    }
+
+    .studio-select-btn[aria-expanded="true"] .studio-select-chevron {
+      transform: rotate(180deg);
+      color: #e5e5e5;
+    }
+
+    .studio-select-menu {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 5px);
+      z-index: 40;
+      padding: 3px;
+      border-radius: 10px;
+      background: #161616;
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.85);
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+      transform-origin: bottom center;
+      pointer-events: none;
+      transition: opacity 140ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+    }
+
+    .studio-select-menu.is-open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .studio-select-option {
+      width: 100%;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: #a3a3a3;
+      font-family: 'Inter', sans-serif;
+      font-size: 11px;
+      font-weight: 400;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .studio-select-option:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: #ffffff;
+    }
+
+    .studio-select-option.is-active {
+      background: rgba(255, 255, 255, 0.10);
+      color: #ffffff;
+      font-weight: 500;
+    }
+
+    .studio-select-option .studio-opt-check {
+      width: 11px;
+      height: 11px;
+      color: #ffffff;
+      opacity: 0;
+      flex-shrink: 0;
+    }
+
+    .studio-select-option.is-active .studio-opt-check {
+      opacity: 1;
+    }
+
+    .studio-translate-btn {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: 8px;
+      background: #242424;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #e5e5e5;
+      font-family: 'Inter', sans-serif;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .studio-translate-btn:hover:not(:disabled) {
+      background: #303030;
+      border-color: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+
+    .studio-translate-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
     .video-track-seg {
       position: absolute;
       top: 2px;
@@ -463,9 +631,67 @@
       display: block;
     }
 
+    @font-face {
+      font-family: 'Montserrat';
+      src: url('/assets/fonts/Montserrat-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Montserrat';
+      src: url('/assets/fonts/Montserrat-Bold.ttf') format('truetype');
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Poppins Bold';
+      src: url('/assets/fonts/Poppins-Bold.ttf') format('truetype');
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Poppins ExtraBold';
+      src: url('/assets/fonts/Poppins-ExtraBold.ttf') format('truetype');
+      font-weight: 800;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Bebas Neue';
+      src: url('/assets/fonts/BebasNeue-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: 'Anton';
+      src: url('/assets/fonts/Anton-Regular.ttf') format('truetype');
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid rgba(255, 255, 255, 0.78);
+      outline-offset: 2px;
+    }
+
     .sub-line {
       display: block;
       word-break: break-word;
+    }
+
+    .sub-word {
+      display: inline-block;
+      margin: 0 0.14em;
+      transition: color 70ms linear, transform 90ms ease;
     }
 
     .sub-style-selene {
@@ -479,6 +705,43 @@
     .sub-style-selene .sub-line.is-muted {
       font-weight: 400;
       color: rgba(255, 255, 255, 0.88);
+    }
+
+    .sub-style-luna-karaoke {
+      font-family: 'Poppins ExtraBold', sans-serif;
+      font-weight: 800;
+      text-transform: uppercase;
+      line-height: 1.15;
+      color: #FFFFFF;
+      text-shadow: 0 2px 6px #000000, 0 0 3px #000000, 0 4px 14px rgba(0, 0, 0, 0.88);
+    }
+    .sub-style-luna-karaoke .sub-word.is-active {
+      color: #FBBF24;
+      transform: scale(1.06);
+    }
+
+    .sub-style-luna-clean {
+      font-family: 'Poppins Bold', sans-serif;
+      font-weight: 700;
+      line-height: 1.22;
+      color: #FFFFFF;
+      text-shadow: 0 2px 6px #0A0A0A, 0 1px 3px rgba(0, 0, 0, 0.9);
+    }
+    .sub-style-luna-clean .sub-word.is-active {
+      color: #34D399;
+    }
+
+    .sub-style-luna-focus {
+      font-family: 'Anton', sans-serif;
+      font-weight: 400;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      line-height: 1.05;
+      color: #FFFFFF;
+      text-shadow: 0 2px 7px #000000, 0 0 4px #000000, 0 5px 16px rgba(0, 0, 0, 0.92);
+    }
+    .sub-style-luna-focus .sub-word.is-active {
+      color: #FFFFFF;
     }
 
     .panel-scroll::-webkit-scrollbar { width: 4px; }
@@ -709,7 +972,7 @@
     }
     .fv-ae-row.is-active .luna-switch-thumb {
       transform: translateX(13px);
-      background: #0d0d0f;
+      background: #0a0a0a;
     }
 
     .luna-range {
@@ -1235,7 +1498,7 @@
     </div>
 
     <!-- Right: Direct MP4 Download + Export to Workspace -->
-    <div class="flex items-center gap-2.5 shrink-0">
+    <div class="flex items-center gap-2 shrink-0">
       <button type="button" id="btnDownloadClip" onclick="downloadClip()" class="ed-icon hover:text-white" data-tooltip="Download MP4" data-tooltip-pos="bottom" aria-label="Download MP4">
         <i id="downloadClipIcon" data-lucide="download" class="w-4 h-4"></i>
       </button>
@@ -1372,17 +1635,25 @@
       <!-- TAB 1: SUBTITLE -->
       <div id="panelSubtitle" class="{{AI_HIDDEN}} flex-1 min-h-0 flex flex-col gap-3 overflow-y-auto panel-scroll pr-1 pb-1">
         <div class="space-y-1.5 shrink-0">
-          <div class="flex items-center justify-between px-1">
+          <div class="flex items-center justify-between px-1 gap-2">
             <span class="text-xs font-medium text-neutral-300">Style</span>
+            <button type="button" id="subStyleToggleBtn" role="switch" aria-checked="false" aria-label="Toggle subtitles"
+              onclick="toggleSubtitleStyle()"
+              class="studio-switch-btn">
+              <span class="studio-switch-knob" aria-hidden="true"></span>
+            </button>
           </div>
           <div id="subStyleGrid" class="grid grid-cols-2 gap-1.5"></div>
+          <div id="burnedCaptionsNotice" class="hidden rounded-xl border border-amber-500/25 bg-amber-500/10 px-2.5 py-2 text-[11px] leading-snug text-amber-200/90">
+            This video already has embedded captions. Keep Style turned off to avoid overlapping subtitles.
+          </div>
         </div>
 
         <div id="subtitleOptionsGroup" class="space-y-3 shrink-0 transition-opacity duration-150">
           <div class="bg-[#101010] border border-white/[0.07] rounded-xl p-2.5 space-y-1.5 shrink-0">
             <div class="flex items-center justify-between text-[11px] text-neutral-400">
               <span>Current Line</span>
-              <span id="activeCueTime" class="tabular-nums text-neutral-500">00:00 – 00:00</span>
+              <span id="activeCueTime" class="tabular-nums text-neutral-400">00:00.0 - 00:00.0</span>
             </div>
             <textarea id="cueTextInput" rows="2" oninput="updateActiveCueText(this.value)"
               class="w-full bg-transparent text-xs text-neutral-100 placeholder-neutral-500 resize-none focus:outline-none leading-snug"
@@ -1444,6 +1715,57 @@
                 <button type="button" onclick="resetSubPos()" class="text-[10.5px] text-neutral-500 hover:text-white transition cursor-pointer">Reset</button>
               </div>
             </div>
+          </div>
+
+          <div id="subTranslateRow" class="space-y-1.5 pt-2 border-t border-white/[0.06] shrink-0">
+            <div class="flex items-center justify-between px-1">
+              <span class="text-xs font-medium text-neutral-300">Translate</span>
+              <button type="button" id="btnUndoTranslate" onclick="undoTranslateCues()" class="hidden text-[11px] text-neutral-400 hover:text-white transition cursor-pointer">Undo</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <div id="subTranslateLangWrap" class="relative flex-1 min-w-0">
+                <select id="subTranslateLang" class="hidden" aria-hidden="true" tabindex="-1">
+                  <option value="id">Indonesian</option>
+                  <option value="en">English</option>
+                  <option value="ms">Malay</option>
+                  <option value="ja">Japanese</option>
+                  <option value="ko">Korean</option>
+                </select>
+                <button type="button" id="subTranslateLangBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="subTranslateLangMenu"
+                  onclick="toggleSubTranslateMenu(event)" class="studio-select-btn w-full">
+                  <span id="subTranslateLangLabel" class="truncate">Indonesian</span>
+                  <svg class="studio-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4.5 6.5L8 10l3.5-3.5"></path>
+                  </svg>
+                </button>
+                <div id="subTranslateLangMenu" role="listbox" aria-label="Target subtitle language" class="studio-select-menu">
+                  <button type="button" role="option" aria-selected="true" data-lang="id" onclick="selectSubTranslateLang('id', 'Indonesian')" class="studio-select-option is-active">
+                    <span>Indonesian</span>
+                    <svg class="studio-opt-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 5"></path></svg>
+                  </button>
+                  <button type="button" role="option" aria-selected="false" data-lang="en" onclick="selectSubTranslateLang('en', 'English')" class="studio-select-option">
+                    <span>English</span>
+                    <svg class="studio-opt-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 5"></path></svg>
+                  </button>
+                  <button type="button" role="option" aria-selected="false" data-lang="ms" onclick="selectSubTranslateLang('ms', 'Malay')" class="studio-select-option">
+                    <span>Malay</span>
+                    <svg class="studio-opt-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 5"></path></svg>
+                  </button>
+                  <button type="button" role="option" aria-selected="false" data-lang="ja" onclick="selectSubTranslateLang('ja', 'Japanese')" class="studio-select-option">
+                    <span>Japanese</span>
+                    <svg class="studio-opt-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 5"></path></svg>
+                  </button>
+                  <button type="button" role="option" aria-selected="false" data-lang="ko" onclick="selectSubTranslateLang('ko', 'Korean')" class="studio-select-option">
+                    <span>Korean</span>
+                    <svg class="studio-opt-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 5"></path></svg>
+                  </button>
+                </div>
+              </div>
+              <button type="button" id="btnTranslateCues" onclick="translateStudioCues()" class="studio-translate-btn">
+                Translate
+              </button>
+            </div>
+            <p id="subTranslateStatus" class="hidden text-[10.5px] leading-snug px-1"></p>
           </div>
         </div>
       </div>

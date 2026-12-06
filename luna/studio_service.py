@@ -35,11 +35,91 @@ STUDIO_STATE_FILE = "studio_state.json"
 STUDIO_ASSETS_DIR = "studio_assets"
 STUDIO_EXPORTS_DIR = "studio_exports"
 STUDIO_CACHE_DIR = "studio_cache"
+STUDIO_FONTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "fonts")
 ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".webm"}
 VIDEO_FILE_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi"}
 ALLOWED_CROP_RATIOS = {"original", "16:9", "9:16", "1:1", "3:4"}
 ALLOWED_COLOR_PRESETS = {"natural", "warm", "crisp", "bw", "cinematic", "vivid", "custom"}
 ALLOWED_CURVE_PRESETS = {"none", "dip", "pulse", "fast_in", "custom"}
+TRANSLATE_TARGET_LANGUAGES = {
+    "id": "Indonesian (Bahasa Indonesia)",
+    "en": "English",
+    "ms": "Malay (Bahasa Melayu)",
+    "ja": "Japanese",
+    "ko": "Korean",
+}
+STUDIO_SUB_PRESETS: Dict[str, Dict[str, Any]] = {
+    "selene": {
+        "id": "selene",
+        "label": "Selene Classic",
+        "font_family": "Montserrat",
+        "color": "#FFFFFF",
+        "highlight_color": "#FFFFFF",
+        "outline_color": "#000000",
+        "outline_px": 2,
+        "box": False,
+        "uppercase": False,
+        "words_per_line": 4,
+        "font_scale": 0.034,
+    },
+    "luna-karaoke": {
+        "id": "luna-karaoke",
+        "label": "Amber Karaoke",
+        "font_family": "Poppins ExtraBold",
+        "color": "#FFFFFF",
+        "highlight_color": "#FBBF24",
+        "outline_color": "#000000",
+        "outline_px": 5,
+        "box": False,
+        "uppercase": True,
+        "words_per_line": 3,
+        "font_scale": 0.044,
+    },
+    "luna-clean": {
+        "id": "luna-clean",
+        "label": "Crisp Clean",
+        "font_family": "Poppins Bold",
+        "color": "#FFFFFF",
+        "highlight_color": "#34D399",
+        "outline_color": "#0A0A0A",
+        "outline_px": 4,
+        "box": False,
+        "uppercase": False,
+        "words_per_line": 4,
+        "font_scale": 0.038,
+    },
+    "luna-focus": {
+        "id": "luna-focus",
+        "label": "Word Focus",
+        "font_family": "Anton",
+        "color": "#FFFFFF",
+        "highlight_color": "#FFFFFF",
+        "outline_color": "#000000",
+        "outline_px": 6,
+        "box": False,
+        "uppercase": True,
+        "words_per_line": 1,
+        "font_scale": 0.054,
+    },
+}
+
+
+def get_studio_sub_presets() -> List[Dict[str, Any]]:
+    """Return available subtitle preset descriptors for Studio UI."""
+    return [
+        {
+            "id": p["id"],
+            "label": p["label"],
+            "fontFamily": p["font_family"],
+            "color": p["color"],
+            "highlightColor": p["highlight_color"],
+            "box": p["box"],
+            "uppercase": p["uppercase"],
+            "wordsPerLine": p["words_per_line"],
+            "defaultY": float(p.get("default_y", 78.0)),
+        }
+        for p in STUDIO_SUB_PRESETS.values()
+    ]
 MAX_AUDIO_BYTES = 60 * 1024 * 1024  # 60 MB
 MAX_VIDEO_EXTRACT_BYTES = 250 * 1024 * 1024  # 250 MB for extracting audio from video files
 
@@ -309,6 +389,20 @@ def _srt_ts(h: str, m: str, s: str, ms: str) -> float:
     return int(h) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000.0
 
 
+_STUDIO_CENSOR_TAG_RE = re.compile(r"\[\s*_+\s*\]")
+_STUDIO_STRAY_SYM_RE = re.compile(r"(?:^|\s)[\[\]_]+(?=\s|$)")
+
+
+def _sanitize_studio_caption_text(raw: Any) -> str:
+    txt = str(raw or "").replace("\xa0", " ")
+    txt = _STUDIO_CENSOR_TAG_RE.sub(" ", txt)
+    txt = _STUDIO_STRAY_SYM_RE.sub(" ", txt)
+    txt = " ".join(txt.split())
+    if txt and not any(ch.isalnum() for ch in txt):
+        return ""
+    return txt
+
+
 def _normalize_cues(cues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Sort cues, drop empty/tiny rolling-caption overlaps, and enforce non-overlapping intervals."""
     if not cues:
@@ -317,7 +411,7 @@ def _normalize_cues(cues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for item in cues:
         if not isinstance(item, dict):
             continue
-        text = " ".join(str(item.get("text") or "").split())
+        text = _sanitize_studio_caption_text(item.get("text"))
         if not text:
             continue
         qs = max(0.0, _safe_float(item.get("start"), 0.0))
@@ -400,7 +494,7 @@ def _read_studio_state(folder: str) -> Dict[str, Any]:
         return {}
 
 
-_YT_ID_RE = re.compile(r"(?:youtu\.be/|v=|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
+_YT_ID_RE = re.compile(r"(?:youtu\.be/|v=|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})")
 
 _TAG_STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "your", "have", "will",
@@ -442,15 +536,63 @@ def _generate_adaptive_hashtags(title: str, caption: str) -> str:
     return " ".join(tags)
 
 
+def _clip_video_stems(proj: Dict[str, Any]) -> set[str]:
+    stems: set[str] = set()
+    for f in proj.get("files") or []:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("filename") or os.path.basename(str(f.get("file_path") or ""))).strip()
+        if name:
+            stems.add(os.path.splitext(name)[0].lower())
+    return stems
+
+
+def _is_clip_sidecar_name(filename: str, clip_stems: set[str]) -> bool:
+    low = filename.lower()
+    if low.startswith("short_"):
+        return True
+    stem = low[:-11] if low.endswith(".words.json") else os.path.splitext(low)[0]
+    return stem in clip_stems
+
+
+def _load_words_json_file(path: str) -> List[Dict[str, Any]]:
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+        raw_words = payload.get("words") if isinstance(payload, dict) else payload
+        if not isinstance(raw_words, list):
+            return []
+        cleaned: List[Dict[str, Any]] = []
+        for item in raw_words:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or item.get("word") or "").strip()
+            if not text:
+                continue
+            ws = _safe_float(item.get("start"), -1.0)
+            we = _safe_float(item.get("end"), ws)
+            if ws < 0.0:
+                continue
+            cleaned.append({"start": round(ws, 3), "end": round(max(ws, we), 3), "text": text})
+        if cleaned:
+            cleaned.sort(key=lambda w: (w["start"], w["end"]))
+        return cleaned
+    except Exception:
+        return []
+
+
 def _find_project_source_srt(proj: Dict[str, Any], folder: str) -> Optional[str]:
     """Locate a project-level transcript .srt (in project folder or Luna's output cache)."""
     # 1. Transcript saved directly inside the Vault project folder
     direct = os.path.join(folder, "transcript.srt")
     if os.path.isfile(direct):
         return direct
+    clip_stems = _clip_video_stems(proj)
     try:
         for fn in os.listdir(folder):
-            if fn.lower().endswith(".srt"):
+            if fn.lower().endswith(".srt") and not _is_clip_sidecar_name(fn, clip_stems):
                 cand = os.path.join(folder, fn)
                 if os.path.isfile(cand):
                     return cand
@@ -485,9 +627,10 @@ def _find_project_source_words(proj: Dict[str, Any], folder: str) -> List[Dict[s
     direct = os.path.join(folder, "transcript.words.json")
     if os.path.isfile(direct):
         candidates.append(direct)
+    clip_stems = _clip_video_stems(proj)
     try:
         for fn in os.listdir(folder):
-            if fn.lower().endswith(".words.json"):
+            if fn.lower().endswith(".words.json") and not _is_clip_sidecar_name(fn, clip_stems):
                 cand = os.path.join(folder, fn)
                 if os.path.isfile(cand) and cand not in candidates:
                     candidates.append(cand)
@@ -513,29 +656,9 @@ def _find_project_source_words(proj: Dict[str, Any], folder: str) -> List[Dict[s
                     pass
 
     for path in candidates:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            raw_words = payload.get("words") if isinstance(payload, dict) else payload
-            if not isinstance(raw_words, list):
-                continue
-            cleaned: List[Dict[str, Any]] = []
-            for item in raw_words:
-                if not isinstance(item, dict):
-                    continue
-                text = str(item.get("text") or item.get("word") or "").strip()
-                if not text:
-                    continue
-                ws = _safe_float(item.get("start"), -1.0)
-                we = _safe_float(item.get("end"), ws)
-                if ws < 0.0:
-                    continue
-                cleaned.append({"start": round(ws, 3), "end": round(max(ws, we), 3), "text": text})
-            if cleaned:
-                cleaned.sort(key=lambda w: (w["start"], w["end"]))
-                return cleaned
-        except Exception:
-            continue
+        cleaned = _load_words_json_file(path)
+        if cleaned:
+            return cleaned
     return []
 
 
@@ -1122,6 +1245,54 @@ def _build_audio_clips_mix(
     return extra_inputs, fc_parts, "[aout]"
 
 
+def _slice_words_for_clip(
+    full_words: List[Dict[str, Any]], clip_start: float, clip_end: float
+) -> List[Dict[str, Any]]:
+    """Extract relative monotonic word timestamps overlapping [clip_start, clip_end]."""
+    if not full_words or clip_end <= clip_start:
+        return []
+    span = clip_end - clip_start
+    sliced: List[Dict[str, Any]] = []
+    for w in full_words:
+        if not isinstance(w, dict):
+            continue
+        text = str(w.get("text") or "").strip()
+        if not text:
+            continue
+        ws = _safe_float(w.get("start"), -1.0)
+        we = _safe_float(w.get("end"), -1.0)
+        if ws < 0 or we <= ws or we <= clip_start + 0.02 or ws >= clip_end - 0.02:
+            continue
+        rel_s = max(0.0, ws - clip_start)
+        rel_e = min(span, we - clip_start)
+        if rel_e <= rel_s + 0.02:
+            continue
+        if sliced and rel_s < sliced[-1]["end"]:
+            if rel_s <= sliced[-1]["start"] + 0.02 and text.lower() == sliced[-1]["text"].lower():
+                continue
+            sliced[-1]["end"] = round(max(sliced[-1]["start"] + 0.02, rel_s), 3)
+        sliced.append({"start": round(rel_s, 3), "end": round(rel_e, 3), "text": text})
+    return sliced
+
+
+def _normalize_clip_words(raw_words: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_words, list):
+        return []
+    clean: List[Dict[str, Any]] = []
+    for w in raw_words:
+        if not isinstance(w, dict):
+            continue
+        text = _sanitize_studio_caption_text(w.get("text"))
+        if not text:
+            continue
+        ws = max(0.0, _safe_float(w.get("start"), 0.0))
+        we = max(ws + 0.02, _safe_float(w.get("end"), ws + 0.08))
+        if clean and ws < clean[-1]["end"]:
+            clean[-1]["end"] = round(max(clean[-1]["start"] + 0.02, ws), 3)
+        clean.append({"start": round(ws, 3), "end": round(we, 3), "text": text})
+    return clean
+
+
 def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
     found = find_studio_project(project_id)
     if not found:
@@ -1162,15 +1333,29 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
             dur = max(1.0, src_en - src_st) if src_en > src_st else 30.0
 
         cues: List[Dict[str, Any]] = []
+        clip_words: List[Dict[str, Any]] = []
         if mode == "ai_clip":
             stem = os.path.splitext(clip_path)[0]
-            default_cues = _parse_srt_file(f"{stem}.srt")
+            sidecar_words = _load_words_json_file(f"{stem}.words.json")
+            default_cues: List[Dict[str, Any]] = []
+            if sidecar_words:
+                default_cues = _build_word_synced_cues(sidecar_words, 0.0, max(dur, sidecar_words[-1]["end"] + 0.1))
+            if not default_cues:
+                default_cues = _parse_srt_file(f"{stem}.srt")
             if not default_cues and source_words and src_en > src_st:
                 default_cues = _build_word_synced_cues(source_words, src_st, src_en)
             if not default_cues and source_cues and src_en > src_st:
                 default_cues = _slice_cues_for_clip(source_cues, src_st, src_en)
             saved_clip_cues = sc.get("cues") if isinstance(sc.get("cues"), list) else None
             cues = _normalize_cues(saved_clip_cues) if (saved_clip_cues and len(saved_clip_cues) > 0) else _normalize_cues(default_cues)
+
+            saved_words = sc.get("words") if isinstance(sc.get("words"), list) else None
+            if saved_words:
+                clip_words = _normalize_clip_words(saved_words)
+            elif sidecar_words:
+                clip_words = _normalize_clip_words(sidecar_words)
+            elif source_words and src_en > src_st:
+                clip_words = _slice_words_for_clip(source_words, src_st, src_en)
 
         start = max(0.0, float(sc.get("start", 0.0)))
         end = min(dur, max(start + 0.5, float(sc.get("end", dur))))
@@ -1232,6 +1417,7 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
                 "start": round(start, 3),
                 "end": round(end, 3),
                 "cues": cues,
+                "words": clip_words,
                 "music": music_meta,
                 "audioClips": audio_clips,
                 "audioEnhance": audio_enhance,
@@ -1239,6 +1425,7 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
                 "fade": fade,
                 "color": color,
                 "origMuted": bool(sc.get("origMuted", False)),
+                "burnedCaptions": bool(f.get("burned_captions", False)),
                 "segments": segments,
             }
         )
@@ -1248,10 +1435,11 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
         "mode": mode,
         "workspace_name": str(proj.get("workspace_name") or proj.get("source_title") or "Workspace"),
         "clips": clips,
+        "subPresets": get_studio_sub_presets(),
         "ui": {
             "subStyle": saved.get("subStyle", "none"),
             "subSize": saved.get("subSize", "medium"),
-            "customScale": int(saved.get("customScale", 100)),
+            "customScale": max(45, min(200, int(saved.get("customScale", 100)))),
             "subPos": saved.get("subPos", "bottom"),
             "posX": float(saved.get("posX", 50)),
             "posY": float(saved.get("posY", 78)),
@@ -1265,6 +1453,12 @@ def save_studio_state(project_id: str, payload: Dict[str, Any]) -> Optional[Dict
         return None
     _, folder = found
     assets_dir = os.path.join(folder, STUDIO_ASSETS_DIR)
+    prev_state = _read_studio_state(folder)
+    prev_clips = {
+        str(pc.get("id")): pc
+        for pc in (prev_state.get("clips") or [])
+        if isinstance(pc, dict) and pc.get("id")
+    }
 
     clean_clips = []
     for c in payload.get("clips") or []:
@@ -1300,6 +1494,7 @@ def save_studio_state(project_id: str, payload: Dict[str, Any]) -> Optional[Dict
             else None
         )
 
+        raw_words_in = c.get("words") if "words" in c else (prev_clips.get(str(c["id"]), {}).get("words"))
         clip_doc: Dict[str, Any] = {
             "id": str(c["id"]),
             "dur": dur,
@@ -1309,6 +1504,7 @@ def save_studio_state(project_id: str, payload: Dict[str, Any]) -> Optional[Dict
             "tags": str(c.get("tags") or ""),
             "caption": str(c.get("caption") or ""),
             "cues": clean_cues,
+            "words": _normalize_clip_words(raw_words_in),
             "music": clean_music,
             "cropRatio": _sanitize_crop_ratio(c.get("cropRatio")),
             "fade": _sanitize_fade(c.get("fade")),
@@ -1324,7 +1520,7 @@ def save_studio_state(project_id: str, payload: Dict[str, Any]) -> Optional[Dict
     state_doc = {
         "subStyle": str(payload.get("subStyle") or "none"),
         "subSize": str(payload.get("subSize") or "medium"),
-        "customScale": max(0, min(200, _safe_int(payload.get("customScale"), 100))),
+        "customScale": max(45, min(200, _safe_int(payload.get("customScale"), 100))),
         "subPos": str(payload.get("subPos") or "bottom"),
         "posX": max(15.0, min(85.0, _safe_float(payload.get("posX"), 50.0))),
         "posY": max(10.0, min(92.0, _safe_float(payload.get("posY"), 78.0))),
@@ -1601,8 +1797,284 @@ def _build_selene_ass(
     return header + "\n" + "\n".join(events) + "\n"
 
 
+def _ass_color_hex(hex_color: str) -> str:
+    h = str(hex_color or "#FFFFFF").strip().lstrip("#")
+    if len(h) != 6 or not all(ch in "0123456789aAbBcCdDeEfF" for ch in h):
+        h = "FFFFFF"
+    return f"&H00{h[4:6]}{h[2:4]}{h[0:2]}".upper()
+
+
+def _ass_inline_color_hex(hex_color: str) -> str:
+    """Return 6-hex BGR color (&HBBGGRR&) required by inline ASS \\c overrides."""
+    h = str(hex_color or "#FFFFFF").strip().lstrip("#")
+    if len(h) != 6 or not all(ch in "0123456789aAbBcCdDeEfF" for ch in h):
+        h = "FFFFFF"
+    return f"&H{h[4:6]}{h[2:4]}{h[0:2]}&".upper()
+
+
+def _cue_resolved_words(
+    cues: List[Dict[str, Any]],
+    words: Optional[List[Dict[str, Any]]],
+    trim_start: float,
+    trim_end: float,
+) -> List[Dict[str, Any]]:
+    """Build monotonic [start, end, text] tokens aligned to trimmed [0..span] playback."""
+    norm_cues = _normalize_cues(cues)
+    norm_words = _normalize_clip_words(words) if words else []
+    span = max(0.2, trim_end - trim_start)
+    out: List[Dict[str, Any]] = []
+
+    for q in norm_cues:
+        qs = max(trim_start, float(q.get("start", 0.0)))
+        qe = min(trim_end, float(q.get("end", 0.0)))
+        if qe <= qs + 0.04:
+            continue
+        rel_s = qs - trim_start
+        rel_e = qe - trim_start
+        q_text = str(q.get("text") or "").strip()
+        q_tokens = [tok for tok in q_text.split() if tok]
+        if not q_tokens:
+            continue
+
+        matched = [
+            w for w in norm_words
+            if 0.5 * (w["start"] + w["end"]) >= qs - 0.05 and 0.5 * (w["start"] + w["end"]) <= qe + 0.05
+        ]
+        # Reuse real word timestamps when word text matches cue text; otherwise distribute evenly (post-edit / translate)
+        cue_plain = re.sub(r"\W+", "", q_text.lower())
+        word_plain = re.sub(r"\W+", "", "".join(w["text"].lower() for w in matched))
+        if matched and cue_plain and word_plain == cue_plain:
+            for mw in matched:
+                ws = max(0.0, min(span, mw["start"] - trim_start))
+                we = max(ws + 0.04, min(span, mw["end"] - trim_start))
+                if out and ws < out[-1]["end"]:
+                    ws = max(ws, out[-1]["end"])
+                    we = max(ws + 0.04, we)
+                out.append({"start": round(ws, 3), "end": round(we, 3), "text": mw["text"]})
+        else:
+            total_chars = sum(max(1, len(tok)) for tok in q_tokens)
+            cursor = out[-1]["end"] if out and rel_s < out[-1]["end"] else rel_s
+            avail = max(0.08, rel_e - cursor)
+            for tok in q_tokens:
+                dur_tok = avail * (max(1, len(tok)) / float(total_chars))
+                we = min(span, cursor + max(0.04, dur_tok))
+                out.append({"start": round(cursor, 3), "end": round(we, 3), "text": tok})
+                cursor = we
+    return out
+
+
+def _group_karaoke_words(words: List[Dict[str, Any]], max_words: int) -> List[List[Dict[str, Any]]]:
+    groups: List[List[Dict[str, Any]]] = []
+    cur: List[Dict[str, Any]] = []
+    limit = max(1, int(max_words or 3))
+    for idx, w in enumerate(words):
+        cur.append(w)
+        nxt = words[idx + 1] if idx + 1 < len(words) else None
+        gap = (nxt["start"] - w["end"]) if nxt else 99.0
+        brk = (
+            len(cur) >= limit
+            or bool(re.search(r"[.,?!;:]$", w["text"]))
+            or gap > 0.45
+            or nxt is None
+        )
+        if brk:
+            groups.append(cur)
+            cur = []
+    return groups
+
+
+def _build_karaoke_ass(
+    cues: List[Dict[str, Any]],
+    trim_start: float,
+    trim_end: float,
+    width: int,
+    height: int,
+    size_scale: float,
+    pos_x_pct: float,
+    pos_y_pct: float,
+    preset: Dict[str, Any],
+    words: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Build non-overlapping word-by-word animated highlight ASS script for a Luna Studio preset."""
+    scale_base = height * float(preset.get("font_scale", 0.042)) * size_scale
+    if width > height:
+        scale_base = height * float(preset.get("font_scale", 0.042)) * 1.15 * size_scale
+    font_px = max(16, int(round(scale_base)))
+    outline_px = max(1, int(round(float(preset.get("outline_px", 5)) * (height / 1920.0) * size_scale)))
+    pos_x = int(round((pos_x_pct / 100.0) * width))
+    pos_y = int(round((pos_y_pct / 100.0) * height))
+
+    base_ass = _ass_color_hex(preset.get("color", "#FFFFFF"))
+    base_inline = _ass_inline_color_hex(preset.get("color", "#FFFFFF"))
+    hi_inline = _ass_inline_color_hex(preset.get("highlight_color", "#FBBF24"))
+    out_ass = _ass_color_hex(preset.get("outline_color", "#000000"))
+    font_name = str(preset.get("font_family") or "Poppins ExtraBold")
+    is_box = bool(preset.get("box", False))
+    border_style = 3 if is_box else 1
+    shadow_val = 0 if is_box else max(1, outline_px // 2)
+
+    header = "\n".join(
+        [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            f"PlayResX: {width}",
+            f"PlayResY: {height}",
+            "WrapStyle: 2",
+            "ScaledBorderAndShadow: yes",
+            "",
+            "[V4+ Styles]",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+            f"Style: LunaK,{font_name},{font_px},{base_ass},{base_ass},{out_ass},&H90000000,0,0,0,0,100,100,0,0,{border_style},{outline_px},{shadow_val},5,36,36,24,1",
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+    )
+
+    resolved_words = _cue_resolved_words(cues, words, trim_start, trim_end)
+    groups = _group_karaoke_words(resolved_words, int(preset.get("words_per_line", 3)))
+    span = max(0.2, trim_end - trim_start)
+    is_upper = bool(preset.get("uppercase", False))
+    pos_tag = rf"{{\an5\pos({pos_x},{pos_y})}}"
+
+    events: List[str] = []
+    last_ev_end = 0.0
+    for gi, grp in enumerate(groups):
+        nxt_grp_s = groups[gi + 1][0]["start"] if gi + 1 < len(groups) else span
+        hold_end = min(nxt_grp_s, grp[-1]["end"] + 0.35, span)
+        for wi, w in enumerate(grp):
+            ev_s = max(last_ev_end, float(w["start"]))
+            ev_e = grp[wi + 1]["start"] if wi + 1 < len(grp) else hold_end
+            if ev_e <= ev_s + 0.02:
+                continue
+            last_ev_end = ev_e
+            tokens: List[str] = []
+            for k, item in enumerate(grp):
+                raw_tok = item["text"].upper() if is_upper else item["text"]
+                esc = _escape_ass_text(raw_tok)
+                if k == wi:
+                    tokens.append(rf"{{\c{hi_inline}}}{esc}{{\c{base_inline}}}")
+                else:
+                    tokens.append(esc)
+            events.append(
+                f"Dialogue: 0,{_ass_timestamp(ev_s)},{_ass_timestamp(ev_e)},LunaK,,0,0,0,,{pos_tag}{' '.join(tokens)}"
+            )
+
+    return header + "\n" + "\n".join(events) + "\n"
+
+
+def _build_studio_ass(
+    cues: List[Dict[str, Any]],
+    trim_start: float,
+    trim_end: float,
+    width: int,
+    height: int,
+    size_scale: float,
+    pos_x_pct: float,
+    pos_y_pct: float,
+    sub_style: str = "selene",
+    words: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Dispatch Selene classic or Luna word-highlight karaoke ASS builder."""
+    style_key = str(sub_style or "selene").strip().lower()
+    if style_key == "selene" or style_key not in STUDIO_SUB_PRESETS:
+        return _build_selene_ass(cues, trim_start, trim_end, width, height, size_scale, pos_x_pct, pos_y_pct)
+    return _build_karaoke_ass(
+        cues, trim_start, trim_end, width, height, size_scale, pos_x_pct, pos_y_pct,
+        STUDIO_SUB_PRESETS[style_key], words=words,
+    )
+
+
+def _prepare_ai_clip_ass_filter(
+    cues: List[Dict[str, Any]],
+    trim_start: float,
+    trim_end: float,
+    width: int,
+    height: int,
+    size_scale: float,
+    pos_x_pct: float,
+    pos_y_pct: float,
+    sub_style: str,
+    words: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Write temporary ASS file and build FFmpeg ass=filename=...:fontsdir=... filter value."""
+    style_key = str(sub_style or "none").strip().lower()
+    if style_key == "none" or not cues:
+        return None, None
+    ass_content = _build_studio_ass(
+        cues, trim_start, trim_end, width, height, size_scale, pos_x_pct, pos_y_pct,
+        sub_style=style_key, words=words,
+    )
+    fd, ass_tmp = tempfile.mkstemp(prefix="luna_studio_", suffix=".ass")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(ass_content)
+    filt = f"ass=filename='{_escape_ffmpeg_filter_path(ass_tmp)}'"
+    if os.path.isdir(STUDIO_FONTS_DIR):
+        filt += f":fontsdir='{_escape_ffmpeg_filter_path(STUDIO_FONTS_DIR)}'"
+    return filt, ass_tmp
+
+
 def _escape_ffmpeg_filter_path(path: str) -> str:
-    return path.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    """Escape a path wrapped inside single quotes for libavfilter (e.g. ass=filename='...')."""
+    return path.replace("\\", "/").replace(":", r"\:").replace("'", r"'\\\''")
+
+
+_FFMPEG_NOISE_LINE_RE = re.compile(
+    r"^(?:"
+    r"ffmpeg\s+version|copyright\s|built\s+with|configuration:|"
+    r"lib(?:av|sw|postproc)\w*\s+\d+|"
+    r"input\s+#\d+|output\s+#\d+|metadata:|duration:|"
+    r"stream\s+#\d+|stream\s+mapping:|press\s+\[q\]|"
+    r"frame=\s*|size=\s*|"
+    r"(?:handler_name|vendor_id|creation_time|encoder|major_brand|minor_version|compatible_brands|side\s+data|title|language|timecode)\s*[:=]"
+    r")",
+    re.IGNORECASE,
+)
+_FFMPEG_ERROR_LINE_RE = re.compile(
+    r"\b(?:error|invalid|failed|cannot|unable|could not|no such|not found|denied|"
+    r"does not exist|unrecognized|impossible|conversion failed|nothing was written)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_ffmpeg_error(stderr: Optional[str], stdout: Optional[str] = "") -> str:
+    """Extract a concise, human-readable FFmpeg error message without stream-header noise."""
+    raw = "\n".join(part.strip() for part in (stderr or "", stdout or "") if str(part or "").strip()).strip()
+    if not raw:
+        return "FFmpeg render failed"
+    low = raw.lower()
+    if "ffmpeg timed out" in low:
+        return "Render timed out after reaching the FFmpeg time limit."
+    if (
+        "no such filter: 'ass'" in low
+        or "no such filter: 'subtitles'" in low
+        or ("filter not found" in low and ("'ass'" in low or "'subtitles'" in low))
+    ):
+        return "FFmpeg on this system is missing subtitle rendering support (libass). Update or reinstall FFmpeg and try again."
+    if "unknown encoder 'libx264'" in low or "encoder 'libx264' not found" in low:
+        return "FFmpeg on this system does not include the libx264 H.264 encoder. Install a full FFmpeg build and try again."
+    if "no space left on device" in low:
+        return "The disk is full. Free some space and try again."
+    if "permission denied" in low:
+        return "FFmpeg could not write to the output folder. Check folder permissions."
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    useful = [ln for ln in lines if not _FFMPEG_NOISE_LINE_RE.match(ln)]
+    err_lines = [ln for ln in useful if _FFMPEG_ERROR_LINE_RE.search(ln)]
+    if err_lines:
+        picked: List[str] = []
+        for ln in err_lines[-2:]:
+            if ln not in picked:
+                picked.append(ln)
+        summary = " | ".join(picked)
+    elif useful:
+        summary = useful[-1]
+    else:
+        summary = lines[-1]
+
+    if len(summary) > 220:
+        summary = summary[:217].rstrip() + "..."
+    return summary
 
 
 def _probe_has_audio(video_path: str) -> bool:
@@ -1746,7 +2218,11 @@ def _build_color_filters(color_cfg: Dict[str, Any]) -> List[str]:
     c_val = int(color_cfg.get("contrast") or 0)
     s_val = int(color_cfg.get("saturation") or 0)
     exp_val = int(color_cfg.get("exposure") or 0)
-    warm_val = int(color_cfg.get("warmth") or 0)
+    raw_warm = color_cfg.get("warmth")
+    if raw_warm is None:
+        warm_val = 18 if preset == "warm" else (-10 if preset == "cinematic" else 0)
+    else:
+        warm_val = int(raw_warm or 0)
     sharp_val = max(0, int(color_cfg.get("sharpness") or 0))
     vig_val = max(0, int(color_cfg.get("vignette") or 0))
     filters: List[str] = []
@@ -1763,10 +2239,8 @@ def _build_color_filters(color_cfg: Dict[str, Any]) -> List[str]:
         filters.append(f"eq=brightness={eq_b:.3f}:contrast={eq_c:.3f}:saturation={eq_s:.3f}:gamma={gamma:.3f}")
 
     if preset != "bw":
-        # Pure-YUV chroma warmth shift (avoids 4x slower YUV->RGB->YUV colorbalance conversion)
-        warm_shift = warm_val * 0.35 + (
-            6.0 if preset == "warm" else (-4.0 if preset == "cinematic" else 0.0)
-        )
+        # Pure-YUV chroma warmth shift driven directly by slider value so preview matches export 1:1
+        warm_shift = warm_val * 0.35
         du = int(round(max(-24.0, min(24.0, -warm_shift * 0.85))))
         dv = int(round(max(-24.0, min(24.0, warm_shift * 0.95))))
         if du != 0 or dv != 0:
@@ -2133,12 +2607,16 @@ def _run_ffmpeg_with_progress(
     """Run an FFmpeg command with unbuffered real-time 1..99% progress, watchdog timeout, and instant cancel."""
     if progress_cb is None and cancel_ctx is None and not low_priority:
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            return subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+            )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, -1, stdout="", stderr="FFmpeg timed out")
     if len(cmd) < 2:
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            return subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+            )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, -1, stdout="", stderr="FFmpeg timed out")
 
@@ -3242,7 +3720,10 @@ def _export_full_video_clip(
             return None, None, "Cancelled"
     if res.returncode != 0 or not os.path.isfile(tmp_out):
         _cleanup_tmp()
-        err_tail = (res.stderr or res.stdout or "FFmpeg render failed").strip()[-350:]
+        raw = (res.stderr or res.stdout or "").strip()
+        if raw:
+            print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+        err_tail = _extract_ffmpeg_error(res.stderr, res.stdout)
         return None, None, f"Render failed: {err_tail}"
     return _finalize_tmp()
 
@@ -3487,6 +3968,7 @@ def export_studio_clip(
         pos_y = max(10.0, min(92.0, float(edit_payload.get("posY", 78.0))))
 
     cues = edit_payload.get("cues") if isinstance(edit_payload.get("cues"), list) else []
+    words = edit_payload.get("words") if isinstance(edit_payload.get("words"), list) else None
 
     music_path = None
     music_slice_start = 0.0
@@ -3517,7 +3999,8 @@ def export_studio_clip(
             "size_scale": size_scale,
             "pos_x": pos_x,
             "pos_y": pos_y,
-            "cues": cues if sub_style == "selene" else [],
+            "cues": cues if sub_style != "none" else [],
+            "words": words if sub_style not in ("none", "selene") else [],
             "music_slice_start": round(music_slice_start, 3),
             "music_vol": round(music_vol, 3),
         },
@@ -3533,14 +4016,13 @@ def export_studio_clip(
     ass_tmp: Optional[str] = None
     try:
         vf_parts: List[str] = []
-        if sub_style == "selene" and cues:
-            ass_content = _build_selene_ass(cues, trim_start, trim_end, width, height, size_scale, pos_x, pos_y)
-            fd, ass_tmp = tempfile.mkstemp(prefix="luna_studio_", suffix=".ass")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(ass_content)
+        ass_filt, ass_tmp = _prepare_ai_clip_ass_filter(
+            cues, trim_start, trim_end, width, height, size_scale, pos_x, pos_y, sub_style, words=words
+        )
+        if ass_filt:
             vf_parts.append("setpts=PTS-STARTPTS")
-            vf_parts.append(f"ass='{_escape_ffmpeg_filter_path(ass_tmp)}'")
-        if (width % 2 != 0) or (height % 2 != 0):
+            vf_parts.append(ass_filt)
+        if (width <= 0) or (height <= 0) or (width % 2 != 0) or (height % 2 != 0):
             vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
         hwaccel_args = _get_hwaccel_input_args()
@@ -3554,6 +4036,8 @@ def export_studio_clip(
                     os.remove(tmp_out)
                 except OSError:
                     pass
+
+        src_has_audio = _probe_has_audio(src_path)
 
         def _build_ai_clip_cmd(use_hw_decode: bool, video_enc_args: List[str]) -> List[str]:
             cmd_built: List[str] = ["ffmpeg", "-y"]
@@ -3571,7 +4055,7 @@ def export_studio_clip(
                 else:
                     v_map = "0:v:0"
 
-                if muted:
+                if muted or not src_has_audio:
                     fc_parts.append(f"[1:a]volume={music_vol:.3f}[aout]")
                 else:
                     fc_parts.append(
@@ -3630,7 +4114,10 @@ def export_studio_clip(
                 return None, None, "Cancelled"
         if res.returncode != 0 or not os.path.isfile(tmp_out):
             _cleanup_ai_tmp()
-            err_tail = (res.stderr or res.stdout or "FFmpeg render failed").strip()[-350:]
+            raw = (res.stderr or res.stdout or "").strip()
+            if raw:
+                print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+            err_tail = _extract_ffmpeg_error(res.stderr, res.stdout)
             return None, None, f"Render failed: {err_tail}"
         if not _commit_rendered_export(tmp_out, out_path, ai_cache_key):
             _cleanup_ai_tmp()
@@ -3642,6 +4129,363 @@ def export_studio_clip(
                 os.remove(ass_tmp)
             except OSError:
                 pass
+
+
+def _resolve_studio_subtitle_metrics(payload: Dict[str, Any]) -> Tuple[str, float, float, float]:
+    sub_style = str(payload.get("subStyle") or "selene").strip().lower()
+    sub_size = str(payload.get("subSize") or "medium").strip().lower()
+    custom_scale = max(45, min(200, _safe_int(payload.get("customScale"), 100)))
+    size_scale = 0.8 if sub_size == "small" else (1.24 if sub_size == "large" else (custom_scale / 100.0 if sub_size == "custom" else 1.0))
+    sub_pos = str(payload.get("subPos") or "bottom").strip().lower()
+    pos_x, pos_y = 50.0, 78.0
+    if sub_pos == "top":
+        pos_y = 18.0
+    elif sub_pos == "middle":
+        pos_y = 50.0
+    elif sub_pos == "custom":
+        pos_x = max(15.0, min(85.0, _safe_float(payload.get("posX"), 50.0)))
+        pos_y = max(10.0, min(92.0, _safe_float(payload.get("posY"), 78.0)))
+    return sub_style, size_scale, pos_x, pos_y
+
+
+def _resolve_crop_canvas(crop_ratio: str, src_w: int, src_h: int) -> Tuple[Optional[str], int, int]:
+    """Compute crop filter and resulting pixel dimensions for any target aspect ratio."""
+    crop_f = _build_crop_filter(crop_ratio, src_w, src_h)
+    if not crop_f:
+        ew = max(2, src_w - (src_w % 2))
+        eh = max(2, src_h - (src_h % 2))
+        return None, ew, eh
+    m = re.match(r"crop=(\d+):(\d+):", crop_f)
+    if not m:
+        return crop_f, src_w, src_h
+    cw, ch = int(m.group(1)), int(m.group(2))
+    return crop_f, cw, ch
+
+
+def render_studio_preview_frame(
+    project_id: str, clip_id: str, payload: Dict[str, Any]
+) -> Tuple[Optional[bytes], Optional[str]]:
+    """Render one exact JPEG frame through FFmpeg + libass so subtitle & font preview matches export 1:1."""
+    if not ffmpeg_setup.ensure_ffmpeg():
+        return None, "FFmpeg is not available on this system"
+
+    proj, _, _, src_path, err = _resolve_project_clip(project_id, clip_id)
+    if err or not proj or not src_path:
+        return None, err or "Clip not found"
+
+    dur, width, height = _probe_video_info(src_path)
+    ts = max(0.0, min(max(0.1, (dur or 60.0) - 0.05), _safe_float(payload.get("timestamp"), 0.0)))
+    trim_start = max(0.0, _safe_float(payload.get("start"), 0.0))
+    trim_end = min(dur or 3600.0, max(trim_start + 0.5, _safe_float(payload.get("end"), dur or 30.0)))
+    sub_style, size_scale, pos_x, pos_y = _resolve_studio_subtitle_metrics(payload)
+    cues = payload.get("cues") if isinstance(payload.get("cues"), list) else []
+    words = payload.get("words") if isinstance(payload.get("words"), list) else None
+    crop_ratio = _sanitize_crop_ratio(payload.get("cropRatio"))
+
+    vf_parts: List[str] = []
+    crop_f, cw, ch = _resolve_crop_canvas(crop_ratio, width, height)
+    if crop_f:
+        vf_parts.append(crop_f)
+    if payload.get("color"):
+        vf_parts.extend(_build_color_filters(_sanitize_color(payload.get("color"))))
+
+    ass_tmp: Optional[str] = None
+    try:
+        rel_pts_offset = max(0.0, ts - trim_start)
+        ass_filt, ass_tmp = _prepare_ai_clip_ass_filter(
+            cues, trim_start, trim_end, cw, ch, size_scale, pos_x, pos_y, sub_style, words=words
+        )
+        if ass_filt:
+            # Shift PTS to clip-relative time so libass evaluates the exact timestamp matching preview playhead
+            vf_parts.append(f"setpts=PTS-STARTPTS+{rel_pts_offset:.6f}/TB")
+            vf_parts.append(ass_filt)
+        if not vf_parts:
+            vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+
+        # Two-step seek lands on the exact target frame instead of snapping to a distant keyframe
+        if ts > 2.0:
+            seek_args = ["-ss", f"{ts - 2.0:.3f}", "-i", src_path, "-ss", "2.000"]
+        else:
+            seek_args = ["-i", src_path, "-ss", f"{ts:.3f}"]
+
+        cmd = [
+            "ffmpeg", "-y", "-v", "error",
+            *seek_args,
+            "-vf", ",".join(vf_parts),
+            "-frames:v", "1",
+            "-q:v", "2",
+            "-f", "image2",
+            "pipe:1",
+        ]
+        res = subprocess.run(cmd, capture_output=True, timeout=15)
+        if res.returncode != 0 or not res.stdout:
+            raw_err = (res.stderr or b"").decode("utf-8", errors="replace").strip()
+            if raw_err:
+                print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw_err[-1500:]}", flush=True)
+            err_msg = _extract_ffmpeg_error(raw_err)
+            return None, err_msg or "Failed to render preview frame"
+        return res.stdout, None
+    except subprocess.TimeoutExpired:
+        return None, "Preview frame render timed out"
+    finally:
+        if ass_tmp and os.path.exists(ass_tmp):
+            try:
+                os.remove(ass_tmp)
+            except OSError:
+                pass
+
+
+def _rebalance_translated_words(cues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Build smooth per-word timings across translated cues so karaoke styles stay synchronized."""
+    out: List[Dict[str, Any]] = []
+    for q in cues:
+        tokens = [t for t in str(q.get("text") or "").split() if t]
+        if not tokens:
+            continue
+        qs = float(q["start"])
+        qe = max(qs + 0.08, float(q["end"]))
+        tot_chars = sum(max(1, len(t)) for t in tokens)
+        cur = qs
+        for t in tokens:
+            d = (qe - qs) * (max(1, len(t)) / float(tot_chars))
+            nxt = min(qe, cur + max(0.04, d))
+            out.append({"start": round(cur, 3), "end": round(nxt, 3), "text": t})
+            cur = nxt
+    return out
+
+
+def translate_studio_cues(
+    project_id: str,
+    clip_id: str,
+    target_lang: str,
+    cues: List[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Translate Studio cues per batch using configured LLM while preserving exact cue timings."""
+    lang_key = str(target_lang or "").strip().lower()
+    if lang_key not in TRANSLATE_TARGET_LANGUAGES:
+        return None, f"Unsupported target language: {target_lang}"
+
+    proj, _, _, _, err = _resolve_project_clip(project_id, clip_id)
+    if err or not proj:
+        return None, err or "Clip not found"
+
+    clean_cues = _normalize_cues(cues)
+    if not clean_cues:
+        return {"cues": [], "words": [], "target_lang": lang_key}, None
+
+    from .clipper.config import llm_provider
+    from .clipper.llm import call_llm
+
+    active_llm = llm_provider()
+    if active_llm == "local":
+        return None, "Subtitle translation requires an AI provider (Gemini or OpenAI) configured in Settings."
+    if active_llm == "gemini" and not os.getenv("GEMINI_API_KEY", "").strip():
+        return None, "Gemini API key is required for subtitle translation. Add your key in Settings."
+    if active_llm == "openai" and not os.getenv("OPENAI_API_KEY", "").strip():
+        return None, "OpenAI API key is required for subtitle translation. Add your key in Settings."
+
+    lang_name = TRANSLATE_TARGET_LANGUAGES[lang_key]
+    translated_texts: Dict[int, str] = {}
+    batch_size = 40
+
+    for offset in range(0, len(clean_cues), batch_size):
+        chunk = clean_cues[offset : offset + batch_size]
+        lines = [f"[{offset + idx}] {q['text']}" for idx, q in enumerate(chunk)]
+        prompt = (
+            f"Translate these short video subtitle lines naturally into {lang_name}.\n"
+            "Rules:\n"
+            "- Keep each translation concise and easy to read on vertical mobile screens.\n"
+            "- Return one output item per input id without merging or skipping ids.\n"
+            "- Keep proper nouns and common terms natural.\n"
+            'Answer with JSON only: {"items": [{"id": 0, "text": "..."}]}\n\n'
+            "Subtitles:\n" + "\n".join(lines)
+        )
+        try:
+            raw = call_llm(prompt)
+            lo, hi = raw.find("{"), raw.rfind("}")
+            if lo < 0 or hi < lo:
+                return None, "Model returned an invalid translation response"
+            parsed = json.loads(raw[lo : hi + 1])
+            for item in parsed.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    cid = int(item["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                txt = " ".join(str(item.get("text") or "").split()).strip()
+                if txt:
+                    translated_texts[cid] = txt
+        except Exception as exc:
+            return None, str(exc)
+
+    out_cues: List[Dict[str, Any]] = []
+    for idx, q in enumerate(clean_cues):
+        updated = dict(q)
+        updated["text"] = translated_texts.get(idx, q["text"])
+        updated.pop("splitTime", None)
+        out_cues.append(updated)
+
+    out_cues = _normalize_cues(out_cues)
+    out_words = _rebalance_translated_words(out_cues)
+    return {"cues": out_cues, "words": out_words, "target_lang": lang_key}, None
+
+
+def export_studio_batch(
+    project_id: str,
+    clip_id: str,
+    edit_payload: Dict[str, Any],
+    ratios: List[str],
+    progress_cb: Optional[Callable[[int], None]] = None,
+) -> Dict[str, Any]:
+    """Export one clip into multiple aspect ratios cleanly reusing source, cues, music, and HW encoder."""
+    if not ffmpeg_setup.ensure_ffmpeg():
+        return {"exports": [], "errors": ["FFmpeg is not available on this system"], "error": "FFmpeg is not available on this system"}
+
+    proj, folder, _, src_path, err = _resolve_project_clip(project_id, clip_id)
+    if err or not proj or not folder or not src_path:
+        msg = err or "Clip not found"
+        return {"exports": [], "errors": [msg], "error": msg}
+
+    dur, src_w, src_h = _probe_video_info(src_path)
+    trim_start = max(0.0, _safe_float(edit_payload.get("start"), 0.0))
+    trim_end = min(dur or 3600.0, max(trim_start + 0.5, _safe_float(edit_payload.get("end"), dur or 30.0)))
+    clip_span = max(0.5, trim_end - trim_start)
+    muted = bool(edit_payload.get("muted", False))
+    sub_style, size_scale, pos_x, pos_y = _resolve_studio_subtitle_metrics(edit_payload)
+    cues = edit_payload.get("cues") if isinstance(edit_payload.get("cues"), list) else []
+    words = edit_payload.get("words") if isinstance(edit_payload.get("words"), list) else None
+
+    music_path = None
+    music_slice_start = 0.0
+    music_vol = 0.35
+    music_cfg = edit_payload.get("music")
+    if isinstance(music_cfg, dict) and music_cfg.get("assetName"):
+        music_path = get_studio_music_path(project_id, str(music_cfg["assetName"]))
+        if music_path:
+            music_slice_start = _resolve_music_slice_start(
+                music_path, float(music_cfg.get("sliceStart") or 0.0), clip_span
+            )
+        music_vol = max(0.0, min(1.0, float(music_cfg.get("volume", 35)) / 100.0))
+    src_has_audio = _probe_has_audio(src_path)
+
+    clean_ratios: List[str] = []
+    for r in ratios or []:
+        sr = _sanitize_crop_ratio(r)
+        if sr not in clean_ratios:
+            clean_ratios.append(sr)
+    if not clean_ratios:
+        clean_ratios = ["9:16"]
+
+    exports_dir = os.path.join(folder, STUDIO_EXPORTS_DIR)
+    os.makedirs(exports_dir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(src_path))[0]
+    enc_args = _get_fast_h264_encoder_args()
+    sw_enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "0", "-pix_fmt", "yuv420p"]
+
+    exports: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    total_r = len(clean_ratios)
+
+    for idx_r, ratio in enumerate(clean_ratios):
+        tag = ratio.replace(":", "x")
+        filename = f"{stem}_studio_{tag}.mp4"
+        out_path = os.path.join(exports_dir, filename)
+        tmp_out = os.path.join(exports_dir, f"{stem}_{tag}.{uuid.uuid4().hex[:8]}.tmp.mp4")
+
+        crop_f, cw, ch = _resolve_crop_canvas(ratio, src_w, src_h)
+        vf_parts: List[str] = []
+        if crop_f:
+            vf_parts.append(crop_f)
+        # Upscale narrow crops cleanly to standard Full HD/1080 height when downscaled below 720px on 9:16/1:1
+        out_w, out_h = cw, ch
+        if ratio == "9:16" and cw < 720 and src_h >= 720:
+            target_h = 1920 if src_h >= 1080 else 1280
+            target_w = 1080 if target_h == 1920 else 720
+            vf_parts.append(f"scale={target_w}:{target_h}:flags=lanczos,setsar=1")
+            out_w, out_h = target_w, target_h
+
+        ass_tmp: Optional[str] = None
+        try:
+            ass_filt, ass_tmp = _prepare_ai_clip_ass_filter(
+                cues, trim_start, trim_end, out_w, out_h, size_scale, pos_x, pos_y, sub_style, words=words
+            )
+            if ass_filt:
+                vf_parts.append("setpts=PTS-STARTPTS")
+                vf_parts.append(ass_filt)
+            if (out_w % 2 != 0) or (out_h % 2 != 0):
+                vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+
+            def _make_cmd(v_args: List[str]) -> List[str]:
+                cmd = ["ffmpeg", "-y", "-ss", f"{trim_start:.3f}", "-t", f"{clip_span:.3f}", "-i", src_path]
+                if music_path:
+                    cmd += ["-stream_loop", "-1", "-ss", f"{music_slice_start:.3f}", "-t", f"{clip_span:.3f}", "-i", music_path]
+                    fc_parts: List[str] = []
+                    if vf_parts:
+                        fc_parts.append(f"[0:v:0]{','.join(vf_parts)}[vout]")
+                        v_map = "[vout]"
+                    else:
+                        v_map = "0:v:0"
+                    if muted or not src_has_audio:
+                        fc_parts.append(f"[1:a]volume={music_vol:.3f}[aout]")
+                    else:
+                        fc_parts.append(
+                            f"[0:a]volume=1.0[a0];[1:a]volume={music_vol:.3f}[a1];"
+                            f"[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[aout]"
+                        )
+                    cmd += ["-filter_complex", ";".join(fc_parts), "-map", v_map, "-map", "[aout]"]
+                else:
+                    if vf_parts:
+                        cmd += ["-vf", ",".join(vf_parts)]
+                    cmd += ["-map", "0:v:0"] + (["-an"] if muted else ["-map", "0:a?"])
+                cmd += v_args + ["-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", tmp_out]
+                return cmd
+
+            res = subprocess.run(
+                _make_cmd(enc_args), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
+            )
+            if (res.returncode != 0 or not os.path.isfile(tmp_out)) and enc_args[1] != "libx264":
+                if os.path.isfile(tmp_out):
+                    os.remove(tmp_out)
+                res = subprocess.run(
+                    _make_cmd(sw_enc), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
+                )
+
+            if res.returncode != 0 or not os.path.isfile(tmp_out):
+                raw = (res.stderr or res.stdout or "").strip()
+                if raw:
+                    print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+                errors.append(f"{ratio}: {_extract_ffmpeg_error(res.stderr, res.stdout)}")
+                continue
+
+            with _get_export_file_lock(out_path):
+                os.replace(tmp_out, out_path)
+            exports.append({
+                "ratio": ratio,
+                "filename": filename,
+                "url": f"/api/studio/{quote(project_id, safe='')}/download-export/{quote(filename, safe='')}",
+                "sizeBytes": os.path.getsize(out_path),
+                "width": out_w,
+                "height": out_h,
+            })
+        finally:
+            if ass_tmp and os.path.exists(ass_tmp):
+                try:
+                    os.remove(ass_tmp)
+                except OSError:
+                    pass
+            if os.path.isfile(tmp_out):
+                try:
+                    os.remove(tmp_out)
+                except OSError:
+                    pass
+        if progress_cb:
+            progress_cb(int(round(((idx_r + 1) / float(total_r)) * 100)))
+
+    result_doc: Dict[str, Any] = {"exports": exports, "errors": errors}
+    if not exports and errors:
+        result_doc["error"] = errors[0]
+    return result_doc
 
 
 def _infer_aspect_ratio_label(width: int, height: int, crop_ratio: Optional[str] = None) -> str:
@@ -3787,6 +4631,10 @@ def export_studio_clip_to_workspace(
         aspect_label = _infer_aspect_ratio_label(out_w, out_h, edit_payload.get("cropRatio"))
         quality_label = _infer_quality_label(out_w, out_h, src_w, src_h, clip_rec.get("quality"))
 
+        has_burned_subs = bool(
+            str(edit_payload.get("subStyle") or "none").strip().lower() != "none"
+            and bool(edit_payload.get("cues"))
+        )
         file_id = f"f_{uuid.uuid4().hex[:8]}"
         file_record: Dict[str, Any] = {
             "id": file_id,
@@ -3801,6 +4649,7 @@ def export_studio_clip_to_workspace(
             "duration": round(out_dur, 2) if out_dur > 0 else 0,
             "aspect_ratio": aspect_label,
             "edited_in_studio": True,
+            "burned_captions": has_burned_subs,
             "created_at": time.time(),
         }
         if quality_label:
@@ -3867,6 +4716,7 @@ def export_studio_clip_to_workspace(
         "tags": "",
         "caption": "",
         "cues": [],
+        "burnedCaptions": has_burned_subs,
         "music": None,
         "audioClips": [],
         "audioEnhance": {"normalize": False, "denoise": False, "autoDuck": False},
@@ -3904,6 +4754,7 @@ def export_studio_clip_to_workspace(
 _STUDIO_JOBS_LOCK = threading.Lock()
 _STUDIO_JOBS: Dict[str, Dict[str, Any]] = {}
 _STUDIO_JOB_CANCELS: Dict[str, Dict[str, Any]] = {}
+_STUDIO_RENDER_SEMAPHORE = threading.Semaphore(2)
 
 
 def _prune_old_studio_jobs() -> None:
@@ -3962,6 +4813,18 @@ def start_studio_render_job(
                 rec["updated_at"] = time.time()
 
     def _worker() -> None:
+        with _STUDIO_RENDER_SEMAPHORE:
+            if cancel_ctx["event"].is_set():
+                with _STUDIO_JOBS_LOCK:
+                    rec = _STUDIO_JOBS.get(job_id)
+                    if rec:
+                        rec["status"] = "cancelled"
+                        rec["stage"] = "Cancelled"
+                        rec["error"] = "Cancelled"
+                return
+            _worker_inner()
+
+    def _worker_inner() -> None:
         try:
             if norm_mode == "workspace":
                 result, err = export_studio_clip_to_workspace(

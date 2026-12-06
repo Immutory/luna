@@ -50,6 +50,7 @@ ACTION_CATEGORY_MAP = {
     "tt_video": "04-TikTok-Clean",
     "tiktok_video": "04-TikTok-Clean",
     "type_yt_mp3": "05-Audio-MP3",
+    "type_ig_mp3": "05-Audio-MP3",
     "type_tt_mp3": "05-Audio-MP3",
     "mp3": "05-Audio-MP3",
     "audio_mp3": "05-Audio-MP3",
@@ -355,8 +356,10 @@ def migrate_storage(old_root: str, new_root: str) -> dict:
                 except Exception as e:
                     failed.append(f"{s_f}: {e}")
 
-        # Prune the source tree only where it is now empty.
+        # Prune the source tree only where it is now empty (never delete the fallback output/ root itself).
         for root_dir, _dirs, _files in os.walk(src_dir, topdown=False):
+            if os.path.abspath(root_dir) == fallback:
+                continue
             try:
                 if not os.listdir(root_dir):
                     os.rmdir(root_dir)

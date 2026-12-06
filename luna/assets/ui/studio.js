@@ -9,10 +9,16 @@ const PROJECT_ID = document.body?.dataset?.projectId || '';
 const SUBTITLE_PRESETS = [
   { id: 'none', name: 'Off' },
   { id: 'selene', name: 'Selene', baseCqh: 3.4, maxChars: 34, twoLineWeight: true, defaultY: 78 },
+  { id: 'luna-karaoke', name: 'Amber', baseCqh: 4.4, wordsPerLine: 3, uppercase: true, defaultY: 78 },
+  { id: 'luna-clean', name: 'Clean', baseCqh: 3.8, wordsPerLine: 4, uppercase: false, defaultY: 78 },
+  { id: 'luna-focus', name: 'Focus', baseCqh: 5.4, wordsPerLine: 1, uppercase: true, defaultY: 78 },
 ];
 
 const PRESET_CARD_PREVIEWS = {
   selene: '<span style="display:flex;flex-direction:column;align-items:center;line-height:1.08;font-family:\'Montserrat\',sans-serif;"><span style="font-weight:400;font-size:9px;color:rgba(255,255,255,0.82);">Se</span><span style="font-weight:700;font-size:10px;color:#fff;">lene</span></span>',
+  'luna-karaoke': '<span style="font-family:\'Poppins ExtraBold\',sans-serif;font-weight:800;font-size:10px;text-transform:uppercase;color:#fff;text-shadow:0 1px 3px #000000;">GO <span style="color:#FBBF24;">NOW</span></span>',
+  'luna-clean': '<span style="font-family:\'Poppins Bold\',sans-serif;font-weight:700;font-size:10px;color:#FFFFFF;">Crisp <span style="color:#34D399;">Clean</span></span>',
+  'luna-focus': '<span style="font-family:\'Anton\',sans-serif;font-size:12px;letter-spacing:0.03em;color:#FFFFFF;text-shadow:0 1px 4px #000000;">FOCUS</span>',
 };
 
 const filmstripCanvas = document.createElement('canvas');
@@ -21,6 +27,7 @@ filmstripCanvas.width = 14 * 48;
 filmstripCanvas.height = 44;
 
 let WORKSPACE_CLIPS = [];
+let waveSvgSeq = 0;
 
 const state = {
   mode: document.body?.dataset?.studioMode === 'full_video' ? 'full_video' : 'ai_clip',
@@ -42,6 +49,7 @@ const state = {
   fvHistory: [],
   fvFuture: [],
   subStyle: 'none',
+  lastSubStyle: 'selene',
   subSize: 'medium',
   customScale: 100,
   subPos: 'bottom',
@@ -262,6 +270,15 @@ function fmtMMSS(sec) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function fmtSubTime(sec) {
+  const totalTenths = Math.max(0, Math.round((Number(sec) || 0) * 10));
+  const tenths = totalTenths % 10;
+  const totalSecs = Math.floor(totalTenths / 10);
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}
+
 function escHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -289,15 +306,13 @@ function renderStyleCards() {
   const grid = document.getElementById('subStyleGrid');
   if (!grid) return;
   grid.innerHTML = '';
-  SUBTITLE_PRESETS.forEach((p) => {
+  SUBTITLE_PRESETS.filter((p) => p.id !== 'none').forEach((p) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `sub-style-card ${state.subStyle === p.id ? 'is-active' : ''}`;
+    btn.className = `sub-style-card ${state.subStyle === p.id ? 'is-active' : ''}`.trim();
     btn.dataset.style = p.id;
-    btn.onclick = () => setSubStyle(p.id);
-    const inner = p.id === 'none'
-      ? '<span class="text-[11px] text-neutral-400">Off</span>'
-      : (PRESET_CARD_PREVIEWS[p.id] || `<span class="text-[11px] text-neutral-200">${escHtml(p.name)}</span>`);
+    btn.onclick = () => setSubStyle(state.subStyle === p.id ? 'none' : p.id);
+    const inner = PRESET_CARD_PREVIEWS[p.id] || `<span class="text-[11px] text-neutral-200">${escHtml(p.name)}</span>`;
     btn.innerHTML = `
       <span class="check-dot"><i data-lucide="check" class="w-2.5 h-2.5"></i></span>
       ${inner}
@@ -307,7 +322,7 @@ function renderStyleCards() {
   if (window.lucide) lucide.createIcons();
 }
 
-function buildPersistPayload() {
+function buildPersistPayload(omitWords = false) {
   return {
     subStyle: state.subStyle,
     subSize: state.subSize,
@@ -317,7 +332,7 @@ function buildPersistPayload() {
     posY: state.posY,
     clips: WORKSPACE_CLIPS.map((c) => {
       ensureFullVideoDefaults(c);
-      return {
+      const doc = {
         id: c.id,
         dur: c.dur || 0,
         start: c.start || 0,
@@ -356,6 +371,10 @@ function buildPersistPayload() {
         audioEnhance: c.audioEnhance || { normalize: false, denoise: false, autoDuck: false },
         segments: c.segments,
       };
+      if (!isFullVideoMode() && !omitWords) {
+        doc.words = c.words || [];
+      }
+      return doc;
     }),
   };
 }
@@ -432,7 +451,7 @@ window.addEventListener('beforeunload', () => {
       fetch(`/api/studio/${encodeURIComponent(PROJECT_ID)}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildPersistPayload()),
+        body: JSON.stringify(buildPersistPayload(true)),
         keepalive: true,
       }).catch(() => {});
     } catch (_) {}
@@ -709,6 +728,8 @@ function selectWorkspaceClip(idx) {
   if (!WORKSPACE_CLIPS[idx]) return;
   cancelBackgroundPreRender(false);
   state.activeIdx = idx;
+  setTranslateStatus('');
+  closeSubTranslateMenu();
   state.playing = false;
   state.selectedTrack = 'video';
   state.selectedSegIdx = 0;
@@ -742,6 +763,15 @@ function selectWorkspaceClip(idx) {
   customAudioEl.pause();
   pauseAllFvAudioPlayers();
   const clip = ensureFullVideoDefaults(activeClip());
+  lastSubtitleRenderKey = '';
+  editingCueIdx = -1;
+  const burnedNotice = document.getElementById('burnedCaptionsNotice');
+  if (burnedNotice) burnedNotice.classList.toggle('hidden', !clip.burnedCaptions);
+  if (!isFullVideoMode() && clip.burnedCaptions && state.subStyle !== 'none') {
+    setSubStyle('none', true);
+  }
+  const undoBtn = document.getElementById('btnUndoTranslate');
+  if (undoBtn) undoBtn.classList.toggle('hidden', !Array.isArray(clip._prevTranslateCues));
   const capBox = document.getElementById('captionBox');
   const titleInp = document.getElementById('clipTitleInput');
   const tagsInp = document.getElementById('clipTagsInput');
@@ -1102,6 +1132,7 @@ function renderWorkspaceClips() {
 }
 
 function switchRightTab(tab) {
+  closeSubTranslateMenu();
   state.rightTab = tab;
   document.querySelectorAll('.right-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === tab));
   document.getElementById('panelSubtitle').classList.toggle('hidden', tab !== 'subtitle');
@@ -1118,10 +1149,17 @@ function getSizeScale() {
 function setSubStyle(style, skipSave = false) {
   const valid = SUBTITLE_PRESETS.some((p) => p.id === style) ? style : 'none';
   state.subStyle = valid;
+  if (valid !== 'none') state.lastSubStyle = valid;
   const curClip = activeClip();
   if (curClip && 'subStyle' in curClip) curClip.subStyle = valid;
   document.querySelectorAll('.sub-style-card').forEach((c) => c.classList.toggle('is-active', c.dataset.style === valid));
   const isOff = valid === 'none';
+  if (isOff) closeSubTranslateMenu();
+  const toggleBtn = document.getElementById('subStyleToggleBtn');
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-checked', isOff ? 'false' : 'true');
+    toggleBtn.classList.toggle('is-on', !isOff);
+  }
   const opts = document.getElementById('subtitleOptionsGroup');
   if (opts) {
     opts.classList.toggle('opacity-35', isOff);
@@ -1134,9 +1172,20 @@ function setSubStyle(style, skipSave = false) {
   }
   updateSubtitleOverlay();
   if (!skipSave && !isOff && (!activeClip()?.cues || !activeClip().cues.length)) {
-    showToast('No transcript found for this clip — type in Current Line to add subtitle');
+    showToast('No transcript found for this clip. Type in Current Line to add subtitle.');
   }
   if (!skipSave) scheduleDraftSave();
+}
+
+function toggleSubtitleStyle() {
+  if (state.subStyle === 'none') {
+    const target = SUBTITLE_PRESETS.some((p) => p.id === state.lastSubStyle && p.id !== 'none')
+      ? state.lastSubStyle
+      : 'selene';
+    setSubStyle(target);
+  } else {
+    setSubStyle('none');
+  }
 }
 
 function setSubSize(sz, skipSave = false) {
@@ -1276,25 +1325,120 @@ function currentDisplayCue(atTime = state.currentTime, allowFallback = !state.pl
   return { ...cues[pick], baseIdx: pick };
 }
 
+let editingCueIdx = -1;
+let lastSubtitleRenderKey = '';
+
+function lockActiveCueForEdit() {
+  if (state.playing && typeof togglePlay === 'function') {
+    togglePlay();
+  }
+  const disp = currentDisplayCue(state.currentTime, true);
+  editingCueIdx = disp ? disp.baseIdx : -1;
+}
+
+['cueTextInput', 'stageCueInput'].forEach((id) => {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('focus', () => lockActiveCueForEdit());
+  el.addEventListener('blur', () => { editingCueIdx = -1; });
+});
+
 function updateActiveCueText(val) {
   const clip = activeClip();
   if (!clip) return;
   if (!Array.isArray(clip.cues)) clip.cues = [];
-  const disp = currentDisplayCue(state.currentTime, true);
-  if (disp && clip.cues[disp.baseIdx]) {
-    clip.cues[disp.baseIdx].text = val;
-    delete clip.cues[disp.baseIdx].splitTime;
+  let targetIdx = editingCueIdx;
+  if (targetIdx < 0 || !clip.cues[targetIdx]) {
+    const disp = currentDisplayCue(state.currentTime, true);
+    targetIdx = disp ? disp.baseIdx : -1;
+    editingCueIdx = targetIdx;
+  }
+  if (targetIdx >= 0 && clip.cues[targetIdx]) {
+    clip.cues[targetIdx].text = val;
+    delete clip.cues[targetIdx].splitTime;
   } else if (val.trim()) {
     clip.cues.push({ start: clip.start || 0, end: clip.end || clip.dur || 10, text: val });
+    editingCueIdx = clip.cues.length - 1;
   }
+  lastSubtitleRenderKey = '';
   updateSubtitleOverlay(true);
   scheduleDraftSave();
+}
+
+function resolveCueWordsForDisplay(disp, clip) {
+  const rawTokens = String(disp?.text || '').trim().split(/\s+/).filter(Boolean);
+  if (!rawTokens.length) return [];
+  const clipWords = Array.isArray(clip?.words) ? clip.words : [];
+  const matched = clipWords.filter((w) => {
+    const ws = Number(w?.start) || 0;
+    const we = Number(w?.end) || ws;
+    const mid = 0.5 * (ws + we);
+    return mid >= disp.start - 0.05 && mid <= disp.end + 0.05 && String(w?.text || '').trim();
+  });
+  const cuePlain = disp.text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const wordPlain = matched.map((w) => String(w.text || '').toLowerCase()).join('').replace(/[^\p{L}\p{N}]/gu, '');
+  if (matched.length && cuePlain && wordPlain === cuePlain) {
+    return matched.map((w) => ({
+      start: Number(w.start) || 0,
+      end: Math.max((Number(w.start) || 0) + 0.04, Number(w.end) || 0),
+      text: String(w.text || '').trim(),
+    }));
+  }
+  const totalChars = rawTokens.reduce((acc, t) => acc + Math.max(1, t.length), 0);
+  let cursor = Number(disp.start) || 0;
+  const avail = Math.max(0.1, (Number(disp.end) || cursor) - cursor);
+  return rawTokens.map((tok) => {
+    const durTok = avail * (Math.max(1, tok.length) / Math.max(1, totalChars));
+    const end = cursor + Math.max(0.04, durTok);
+    const out = { start: cursor, end, text: tok };
+    cursor = end;
+    return out;
+  });
+}
+
+function sliceKaraokeWindow(wordItems, atTime, maxWords, playing) {
+  const limit = Math.max(1, Number(maxWords) || 3);
+  const groups = [];
+  let cur = [];
+  for (let i = 0; i < wordItems.length; i++) {
+    const w = wordItems[i];
+    cur.push(w);
+    const nxt = wordItems[i + 1] || null;
+    const gap = nxt ? (nxt.start - w.end) : 99;
+    if (cur.length >= limit || /[.,?!;:]$/.test(w.text) || gap > 0.45 || !nxt) {
+      groups.push(cur);
+      cur = [];
+    }
+  }
+  if (!groups.length) return [];
+  let activeGroup = groups[0];
+  if (atTime >= groups[groups.length - 1][0].start && atTime > groups[groups.length - 1][groups[groups.length - 1].length - 1].end + 0.12 && !playing) {
+    activeGroup = groups[0];
+  } else {
+    for (const grp of groups) {
+      if (atTime >= grp[0].start - 0.06 && atTime <= grp[grp.length - 1].end + 0.12) {
+        activeGroup = grp;
+        break;
+      }
+      if (atTime >= grp[0].start) activeGroup = grp;
+    }
+  }
+  let hasActive = false;
+  return activeGroup.map((w, idx) => {
+    const hit = !hasActive && (
+      (atTime >= w.start - 0.04 && atTime <= w.end + 0.06)
+      || (!playing && idx === 0 && atTime < activeGroup[0].start)
+    );
+    if (hit) hasActive = true;
+    return { text: w.text, isActive: hit };
+  });
 }
 
 function updateSubtitleOverlay(skipInputSync = false) {
   const box = document.getElementById('subtitleOverlay');
   if (isFullVideoMode()) {
     box?.classList.add('hidden');
+    lastSubtitleRenderKey = 'hidden';
     return;
   }
   const clip = activeClip();
@@ -1302,13 +1446,13 @@ function updateSubtitleOverlay(skipInputSync = false) {
 
   if (!skipInputSync) {
     if (disp) {
-      document.getElementById('activeCueTime').textContent = `${fmtMMSS(disp.start)} – ${fmtMMSS(disp.end)}`;
+      document.getElementById('activeCueTime').textContent = `${fmtSubTime(disp.start)} - ${fmtSubTime(disp.end)}`;
       const input = document.getElementById('cueTextInput');
       if (document.activeElement !== input) input.value = disp.text;
       const stageInput = document.getElementById('stageCueInput');
       if (stageInput && document.activeElement !== stageInput) stageInput.value = disp.text;
     } else if (clip) {
-      document.getElementById('activeCueTime').textContent = `${fmtMMSS(clip.start)} – ${fmtMMSS(clip.end)}`;
+      document.getElementById('activeCueTime').textContent = `${fmtSubTime(clip.start)} - ${fmtSubTime(clip.end)}`;
       const input = document.getElementById('cueTextInput');
       if (document.activeElement !== input) input.value = '';
     }
@@ -1317,11 +1461,9 @@ function updateSubtitleOverlay(skipInputSync = false) {
   const preset = getSubPreset(state.subStyle);
   if (preset.id === 'none' || !disp || !disp.text.trim()) {
     box.classList.add('hidden');
+    lastSubtitleRenderKey = 'hidden';
     return;
   }
-
-  box.classList.remove('hidden');
-  box.className = `subtitle-overlay-box sub-style-${preset.id}`;
 
   let posX = 50;
   let posY = preset.defaultY || 78;
@@ -1330,26 +1472,48 @@ function updateSubtitleOverlay(skipInputSync = false) {
   else if (state.subPos === 'custom') { posX = state.posX; posY = state.posY; }
 
   const sizeScale = getSizeScale();
-  box.style.left = `${posX}%`;
-  box.style.top = `${posY}%`;
-  box.style.fontSize = `calc(${preset.baseCqh}cqh * ${sizeScale.toFixed(3)})`;
+  const posKey = `${preset.id}|${posX.toFixed(1)}|${posY.toFixed(1)}|${sizeScale.toFixed(3)}`;
 
-  const lines = splitIntoTwoBalancedLines(disp.text);
-  let activeLineIdx = 0;
-  if (lines.length > 1) {
-    if (state.playing) {
+  let nextHtml = '';
+  let contentKey = '';
+  if (preset.id !== 'selene') {
+    const cueWords = resolveCueWordsForDisplay(disp, clip);
+    const winWords = sliceKaraokeWindow(cueWords, state.currentTime, preset.wordsPerLine || 3, state.playing);
+    if (winWords.length) {
+      contentKey = winWords.map((w) => `${w.isActive ? '1' : '0'}:${w.text}`).join('|');
+      nextHtml = winWords
+        .map((w) => `<span class="sub-word ${w.isActive ? 'is-active' : ''}">${escHtml(w.text)}</span>`)
+        .join(' ');
+    }
+  }
+
+  if (!nextHtml) {
+    const lines = splitIntoTwoBalancedLines(disp.text);
+    let activeLineIdx = 0;
+    if (lines.length > 1) {
       const rawSplit = Number(disp.splitTime);
       const hasSplit = Number.isFinite(rawSplit) && rawSplit > disp.start && rawSplit < disp.end;
       const charRatio = Math.max(0.25, Math.min(0.75, lines[0].length / Math.max(1, lines[0].length + lines[1].length)));
       const splitAt = hasSplit ? rawSplit : (disp.start + Math.max(0.2, disp.end - disp.start) * charRatio);
       activeLineIdx = state.currentTime >= splitAt ? 1 : 0;
-    } else {
-      activeLineIdx = 1;
     }
+    contentKey = `s:${activeLineIdx}:${lines.join('\n')}`;
+    nextHtml = lines
+      .map((ln, idx) => `<span class="sub-line ${idx === activeLineIdx ? '' : 'is-muted'}">${escHtml(ln)}</span>`)
+      .join('');
   }
-  box.innerHTML = lines
-    .map((ln, idx) => `<span class="sub-line ${idx === activeLineIdx ? '' : 'is-muted'}">${escHtml(ln)}</span>`)
-    .join('');
+
+  const renderKey = `${clip?.id || ''}|${posKey}|${contentKey}`;
+  if (renderKey === lastSubtitleRenderKey && !box.classList.contains('hidden')) {
+    return;
+  }
+  lastSubtitleRenderKey = renderKey;
+
+  box.className = `subtitle-overlay-box sub-style-${preset.id}`;
+  box.style.left = `${posX}%`;
+  box.style.top = `${posY}%`;
+  box.style.fontSize = `calc(${preset.baseCqh}cqh * ${sizeScale.toFixed(3)})`;
+  box.innerHTML = nextHtml;
 }
 
 let stageExpanded = false;
@@ -1751,14 +1915,15 @@ function buildModernWaveArea(peaks, totalW, h) {
   topPath += ` L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`;
   const areaPath = `${topPath} L ${totalW} ${base} L 0 ${base} Z`;
 
+  const gradId = `lunaWaveFill_${++waveSvgSeq}`;
   return `
     <defs>
-      <linearGradient id="lunaWaveFill" x1="0" y1="0" x2="0" y2="1">
+      <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="rgba(255,255,255,0.09)" />
         <stop offset="100%" stop-color="rgba(255,255,255,0.01)" />
       </linearGradient>
     </defs>
-    <path d="${areaPath}" fill="url(#lunaWaveFill)" />
+    <path d="${areaPath}" fill="url(#${gradId})" />
     <path d="${topPath}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="0.9" stroke-linecap="round" />
   `;
 }
@@ -3925,10 +4090,18 @@ function renderFvAudioTrack(clip, totalDur) {
   const iconRail = document.getElementById('musicIconRail');
   if (iconRail && hasMusic) {
     let railHtml = '';
-    for (let l = 0; l < visibleLanes; l++) {
+    for (let l = 0; l < laneCount; l++) {
       railHtml += `<div class="h-8 shrink-0 flex items-center justify-center text-neutral-500"><i data-lucide="music" class="w-3.5 h-3.5"></i></div>`;
     }
     iconRail.innerHTML = railHtml;
+    const musicRow = document.getElementById('musicTrackRow');
+    if (musicRow && !musicRow.dataset.railSyncBound) {
+      musicRow.dataset.railSyncBound = '1';
+      musicRow.addEventListener('scroll', () => {
+        const rail = document.getElementById('musicIconRail');
+        if (rail) rail.scrollTop = musicRow.scrollTop;
+      }, { passive: true });
+    }
     if (window.lucide) lucide.createIcons({ root: iconRail });
   }
 
@@ -5839,7 +6012,7 @@ function applyStageAspectAndFilters() {
       if (col.preset === 'bw') {
         parts.push('grayscale(1)');
       } else {
-        const effWarm = wm + (col.preset === 'warm' ? 17 : (col.preset === 'cinematic' ? -11 : 0));
+        const effWarm = wm;
         if (effWarm > 0) {
           parts.push(`sepia(${Math.min(0.45, effWarm / 110).toFixed(3)})`);
         } else if (effWarm < 0) {
@@ -5882,7 +6055,7 @@ function getFvExportSummary(clip) {
   const hasVolChange = segs.some((s) => Math.abs((s.volume ?? 100) - 100) >= 1);
   const hasVideoFx = (clip.cropRatio && clip.cropRatio !== 'original') || hasColor || (clip.fade > 0) || hasSpeed || multiSeg;
   const hasAudioClips = (clip.audioClips && clip.audioClips.length > 0);
-  const hasAudioFx = hasAudioClips || state.muted || hasVolChange || (clip.fade > 0) || hasSpeed || multiSeg;
+  const hasAudioFx = hasAudioClips || Boolean(clip.origMuted) || hasVolChange || (clip.fade > 0) || hasSpeed || multiSeg;
 
   if (!hasVideoFx && !hasAudioFx) {
     return { mode: 'Fast Lossless', hint: 'Instant stream copy (-c copy) with zero quality loss.', outDur };
@@ -6069,7 +6242,7 @@ async function extractMp3() {
         body: JSON.stringify({
           start: clip.start,
           end: clip.end,
-          muted: state.muted,
+          muted: Boolean(clip.origMuted),
           fade: clip.fade,
           segments: clip.segments || [],
           music: clip.music || null,
@@ -6114,6 +6287,7 @@ function buildClipExportBody(clip) {
     posX: state.posX,
     posY: state.posY,
     cues: isFullVideoMode() ? [] : normalizeClipCues(clip.cues || []),
+    words: isFullVideoMode() ? [] : (clip.words || []),
     music: clip.music || null,
     audioClips: isFullVideoMode() ? (clip.audioClips || []) : undefined,
     cropRatio: clip.cropRatio,
@@ -6173,7 +6347,10 @@ function showProgressToast(label, pct = null, stage = '', allowCancel = true) {
   if (!el) return;
 
   clearTimeout(toastTimer);
-  if (txt) txt.textContent = label;
+  if (txt) {
+    txt.textContent = label;
+    txt.title = String(label || '');
+  }
   if (sub) {
     const cleanStage = String(stage || '').trim();
     if (cleanStage) {
@@ -6571,7 +6748,10 @@ function showToast(msg, durationMs = 2600, kind = 'success', force = false) {
   const cancelBtn = document.getElementById('btnEditorToastCancel');
   const track = document.getElementById('editorToastProgressTrack');
   if (!el) return;
-  if (txt) txt.textContent = msg;
+  if (txt) {
+    txt.textContent = msg;
+    txt.title = String(msg || '');
+  }
   if (sub) sub.classList.add('hidden');
   if (pctEl) pctEl.classList.add('hidden');
   if (cancelBtn) cancelBtn.classList.add('hidden');
@@ -6641,9 +6821,9 @@ function getSmoothVideoTime(segEnd) {
     lastRawVideoStamp = now;
     return raw;
   }
-  // Interpolate smoothly at 60fps between browser decoder clock ticks (capped to +0.18s so buffering never drifts)
+  // Interpolate smoothly between browser clock ticks, tightly capped at 40ms so subtitles never lead audio
   const rate = Math.max(0.25, Math.min(4.0, Number(videoEl.playbackRate) || 1.0));
-  const dt = Math.min(0.18, Math.max(0, (now - lastRawVideoStamp) / 1000)) * rate;
+  const dt = Math.min(0.04, Math.max(0, (now - lastRawVideoStamp) / 1000)) * rate;
   return Math.min(segEnd, raw + dt);
 }
 
@@ -6806,7 +6986,119 @@ function isTextEntryElement(el) {
   return false;
 }
 
+function closeSubTranslateMenu() {
+  const menu = document.getElementById('subTranslateLangMenu');
+  const btn = document.getElementById('subTranslateLangBtn');
+  if (menu) menu.classList.remove('is-open');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleSubTranslateMenu(e) {
+  if (e) e.stopPropagation();
+  const menu = document.getElementById('subTranslateLangMenu');
+  const btn = document.getElementById('subTranslateLangBtn');
+  if (!menu || !btn || btn.disabled) return;
+  const willOpen = !menu.classList.contains('is-open');
+  menu.classList.toggle('is-open', willOpen);
+  btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+}
+
+function selectSubTranslateLang(code, label) {
+  const sel = document.getElementById('subTranslateLang');
+  const lbl = document.getElementById('subTranslateLangLabel');
+  if (sel) sel.value = code;
+  if (lbl) lbl.textContent = label || code;
+  document.querySelectorAll('#subTranslateLangMenu .studio-select-option').forEach((opt) => {
+    const isAct = opt.dataset.lang === code;
+    opt.classList.toggle('is-active', isAct);
+    opt.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  closeSubTranslateMenu();
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#subTranslateLangWrap')) {
+    closeSubTranslateMenu();
+  }
+});
+
+function setTranslateStatus(text, isError = false) {
+  const el = document.getElementById('subTranslateStatus');
+  if (!el) return;
+  if (!text) {
+    el.classList.add('hidden');
+    el.textContent = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.className = `text-[10.5px] leading-snug px-1 ${isError ? 'text-red-300/90' : 'text-emerald-300/90'}`;
+  el.textContent = text;
+}
+
+function undoTranslateCues() {
+  const clip = activeClip();
+  if (!clip || !Array.isArray(clip._prevTranslateCues)) return;
+  clip.cues = clip._prevTranslateCues;
+  clip.words = Array.isArray(clip._prevTranslateWords) ? clip._prevTranslateWords : [];
+  delete clip._prevTranslateCues;
+  delete clip._prevTranslateWords;
+  document.getElementById('btnUndoTranslate')?.classList.add('hidden');
+  lastSubtitleRenderKey = '';
+  updateSubtitleOverlay();
+  scheduleDraftSave();
+  setTranslateStatus('Restored original subtitles.', false);
+  showToast('Restored original subtitles');
+}
+
+async function translateStudioCues() {
+  const clip = activeClip();
+  const langEl = document.getElementById('subTranslateLang');
+  const btn = document.getElementById('btnTranslateCues');
+  if (!clip || !langEl || !btn) return;
+  const cues = normalizeClipCues(clip.cues || []);
+  if (!cues.length) {
+    setTranslateStatus('No subtitle lines found in this clip.', true);
+    return;
+  }
+  const prevCuesSnapshot = JSON.parse(JSON.stringify(clip.cues || []));
+  const prevWordsSnapshot = JSON.parse(JSON.stringify(clip.words || []));
+  const targetLang = langEl.value || 'id';
+  const langLabel = langEl.options?.[langEl.selectedIndex]?.text || targetLang;
+  btn.disabled = true;
+  btn.textContent = 'Translating...';
+  setTranslateStatus(`Translating ${cues.length} lines to ${langLabel}...`, false);
+  try {
+    const res = await fetch(`/api/studio/${encodeURIComponent(PROJECT_ID)}/translate/${encodeURIComponent(clip.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLang, cues }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || 'Translation failed');
+    clip._prevTranslateCues = prevCuesSnapshot;
+    clip._prevTranslateWords = prevWordsSnapshot;
+    clip.cues = normalizeClipCues(data.cues || []);
+    clip.words = Array.isArray(data.words) ? data.words : [];
+    document.getElementById('btnUndoTranslate')?.classList.remove('hidden');
+    lastSubtitleRenderKey = '';
+    updateSubtitleOverlay();
+    scheduleDraftSave();
+    setTranslateStatus(`Translated ${clip.cues.length} lines to ${langLabel}.`, false);
+    showToast(`Subtitles translated to ${langLabel}`);
+  } catch (err) {
+    setTranslateStatus(err.message || 'Translation failed', true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Translate';
+  }
+}
+
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.getElementById('subTranslateLangMenu')?.classList.contains('is-open')) {
+    e.preventDefault();
+    closeSubTranslateMenu();
+    return;
+  }
   if (reencodeConfirmResolver) {
     if (e.key === 'Escape') { e.preventDefault(); resolveReencodeConfirm(false); }
     else if (e.key === 'Enter') { e.preventDefault(); resolveReencodeConfirm(true); }
@@ -6815,7 +7107,7 @@ window.addEventListener('keydown', (e) => {
   const musicModal = document.getElementById('musicPickerModal');
   if (musicModal && !musicModal.classList.contains('hidden')) {
     if (e.key === 'Escape') { e.preventDefault(); closeMusicModal(); }
-    else if (e.code === 'Space' && !isTextEntryElement(e.target)) { e.preventDefault(); toggleModalMusicPlay(); }
+    else if (e.code === 'Space' && !isTextEntryElement(e.target)) { e.preventDefault(); toggleModalMusicPreview(); }
     return;
   }
   if (e.key === 'Escape' && stageExpanded) { e.preventDefault(); toggleStageExpand(false); return; }
