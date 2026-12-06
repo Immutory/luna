@@ -255,11 +255,11 @@ def generate_shorts(
         on_status("ranking_highlights")
 
     if str(clip_duration_mode or "auto").strip().lower() == "custom":
-        eff_min_clip_s = float(max(35, min(85, int(min_clip_sec))))
+        eff_min_clip_s = float(max(15, min(85, int(min_clip_sec))))
         eff_max_clip_s = float(max(int(eff_min_clip_s) + 5, min(90, int(max_clip_sec))))
     else:
-        eff_min_clip_s = 40.0
-        eff_max_clip_s = 55.0
+        eff_min_clip_s = 20.0
+        eff_max_clip_s = 70.0
 
     hl_kwargs: Dict = {
         "min_clip_s": eff_min_clip_s,
@@ -268,6 +268,21 @@ def generate_shorts(
     }
     if heatmap:
         hl_kwargs["heatmap"] = heatmap
+    chapters = info.get("chapters") or meta_info.get("chapters") or []
+    if chapters:
+        hl_kwargs["chapters"] = chapters
+    vtitle = info.get("title") or meta_info.get("title") or ""
+    if vtitle:
+        hl_kwargs["video_title"] = vtitle
+    vchan = (
+        info.get("channel")
+        or info.get("uploader")
+        or meta_info.get("channel")
+        or meta_info.get("uploader")
+        or ""
+    )
+    if vchan:
+        hl_kwargs["video_channel"] = vchan
     if focus_prompt:
         hl_kwargs["focus_prompt"] = focus_prompt
     if compile_mode:
@@ -278,7 +293,7 @@ def generate_shorts(
     elif zero_api is False:
         hl_kwargs["zero_api"] = False
     analysis_media = audio_path or source_path
-    if analysis_media and zero_api is not False:
+    if analysis_media:
         hl_kwargs["media_path"] = analysis_media
 
     highlights_result = get_highlights(

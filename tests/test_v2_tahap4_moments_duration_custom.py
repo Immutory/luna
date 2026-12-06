@@ -175,7 +175,7 @@ class TestTahap4MomentsDurationCustom(unittest.TestCase):
             min_clip_sec=70,
             max_clip_sec=85,
         )
-        self.assertEqual((auto_req.min_clip_sec, auto_req.max_clip_sec), (40, 55))
+        self.assertEqual((auto_req.min_clip_sec, auto_req.max_clip_sec), (20, 70))
 
         # 2. Pipeline direct call strictly rejects num_clips=12 on <= 30m video BEFORE download
         with (

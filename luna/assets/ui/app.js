@@ -31,8 +31,8 @@ var aiBurnCaptions = false;
 var aiCompileMode = false;
 var aiOptionsPanelOpen = false;
 var aiDurationMode = 'auto';
-var aiMinClipSec = 40;
-var aiMaxClipSec = 55;
+var aiMinClipSec = 20;
+var aiMaxClipSec = 70;
 var aiFocusPromptText = '';
 var aiOptionsDraft = null;
 var latestVideoDurationSec = { url: '', duration: 0 };
@@ -2575,8 +2575,8 @@ function saveAiOptionsModal() {
   if (aiDurationMode === 'custom') {
     syncAiCustomDurationInputs(true);
   } else {
-    aiMinClipSec = 40;
-    aiMaxClipSec = 55;
+    aiMinClipSec = 20;
+    aiMaxClipSec = 70;
   }
   const focusEl = document.getElementById('aiFocusPromptInput');
   aiFocusPromptText = (focusEl?.value || '').trim();
@@ -2602,8 +2602,8 @@ function toggleAiOptionsPanel(e) {
 function setAiDurationMode(mode) {
   aiDurationMode = mode === 'custom' ? 'custom' : 'auto';
   if (aiDurationMode === 'auto') {
-    aiMinClipSec = 40;
-    aiMaxClipSec = 55;
+    aiMinClipSec = 20;
+    aiMaxClipSec = 70;
   } else {
     syncAiCustomDurationInputs(true);
   }
@@ -2613,15 +2613,15 @@ function setAiDurationMode(mode) {
 function syncAiCustomDurationInputs(enforceClamp = true) {
   const minEl = document.getElementById('aiMinDurationInput');
   const maxEl = document.getElementById('aiMaxDurationInput');
-  let mn = parseInt(String(minEl?.value || '40').trim(), 10);
-  let mx = parseInt(String(maxEl?.value || '55').trim(), 10);
-  if (!Number.isFinite(mn)) mn = 40;
-  if (!Number.isFinite(mx)) mx = 55;
+  let mn = parseInt(String(minEl?.value || '20').trim(), 10);
+  let mx = parseInt(String(maxEl?.value || '70').trim(), 10);
+  if (!Number.isFinite(mn)) mn = 20;
+  if (!Number.isFinite(mx)) mx = 70;
   if (enforceClamp) {
-    mn = Math.max(35, Math.min(85, mn));
-    mx = Math.max(40, Math.min(90, mx));
+    mn = Math.max(15, Math.min(85, mn));
+    mx = Math.max(20, Math.min(90, mx));
     if (mx < mn + 5) mx = Math.min(90, mn + 5);
-    if (mn > mx - 5) mn = Math.max(35, mx - 5);
+    if (mn > mx - 5) mn = Math.max(15, mx - 5);
     if (minEl) minEl.value = String(mn);
     if (maxEl) maxEl.value = String(mx);
   }
@@ -4129,8 +4129,8 @@ async function executeActualProcess(workspaceName, workspaceMode = 'new') {
       workspace_mode: workspaceMode === 'existing' ? 'existing' : 'new',
       num_clips: selectedClipCount,
       clip_duration_mode: isAiClip ? aiDurationMode : 'auto',
-      min_clip_sec: (isAiClip && aiDurationMode === 'custom') ? aiMinClipSec : 40,
-      max_clip_sec: (isAiClip && aiDurationMode === 'custom') ? aiMaxClipSec : 55,
+      min_clip_sec: (isAiClip && aiDurationMode === 'custom') ? aiMinClipSec : 20,
+      max_clip_sec: (isAiClip && aiDurationMode === 'custom') ? aiMaxClipSec : 70,
       aspect_ratio: action === 'type_yt_clip' ? selectedTrimRatio : (action === 'type_yt_video' ? selectedVideoRatio : selectedRatio),
       fps: 'auto',
       use_face_detect: selectedFaceDetect,

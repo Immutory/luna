@@ -10,9 +10,11 @@ never timestamps. Every clip therefore starts and ends on a segment boundary,
 which is where a sentence starts and ends, and the model cannot invent a time
 that is not in the video. Long transcripts go to the model in windows.
 """
+import bisect
 import concurrent.futures
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -20,7 +22,14 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .config import clip_language as cfg_clip_language, llm_provider, normalize_clip_language
 from .llm import GeminiFallbackExhaustedError, call_llm
-from .local_scorer import _extract_focus_terms, score_segments_locally
+from .local_scorer import (
+    _collect_reaction_events,
+    _extract_focus_terms,
+    build_signal_anchor_candidates,
+    compute_audio_signals,
+    compute_heatmap_prominence,
+    score_segments_locally,
+)
 from .text_boundaries import (
     detect_content_type,
     refine_clip_segment_bounds,
@@ -33,34 +42,44 @@ MIN_CLIP_SECONDS = 15.0
 SOFT_MIN_CLIP_SECONDS = 20.0
 MAX_CLIP_SECONDS = 60.0
 SOFT_MAX_CLIP_SECONDS = 75.0
-DEFAULT_AUTO_MIN_CLIP_SECONDS = 40.0
-DEFAULT_AUTO_MAX_CLIP_SECONDS = 55.0
+DEFAULT_AUTO_MIN_CLIP_SECONDS = 20.0
+DEFAULT_AUTO_MAX_CLIP_SECONDS = 70.0
 SOFT_GRACE_SECONDS = 8.0
-WINDOW_CHARS = 40_000
-WINDOW_OVERLAP_SEGMENTS = 8
+WINDOW_CHARS = 16_000
+WINDOW_OVERLAP_SEGMENTS = 16
 ATTEMPTS = 3
 LEAD_IN = 0.15
 TAIL_OUT = 0.35
 
+_REACTION_LABELS: Dict[str, str] = {
+    "laugh": "LAUGH",
+    "scream": "SCREAM",
+    "cheer": "CHEER",
+    "gasp": "GASP",
+}
+
 PROMPT = """You are a senior short-form viral video editor picking high-retention standalone clips from a transcript.
 
-Each transcript line has: its segment number, its start time, then what was said.
-Lines marked `--- [TOPIC SHIFT] ---` indicate a likely shift to a new topic or list item.
+Each transcript line has: its segment number, its start time, optional audience/audio cues, then what was said.
+Cues you may see:
+{replay_legend}- `[LAUGH]`, `[SCREAM]`, `[CHEER]`, `[GASP]`: speaker or crowd reaction
+- `[AUDIO SURGE]`: sudden vocal intensity jump or silence-to-burst moment
+- `--- [TOPIC SHIFT] ---` / `--- [CHAPTER: ...] ---`: topic or chapter transition
 
-Pick {count} distinct viral-potential clips spread across the transcript (return at least {target} non-overlapping clips whenever the transcript is long enough). Focus on MOMENTS that hook scrolling viewers:
-- Viral moment priority: genuine emotional reactions, funny banter/punchlines, bold hot takes, heated debates/conflict, surprising confessions, plot twists, tense gaming climaxes/fails, or vivid stories. Insights/tips belong ONLY when framed with an irresistible hook and sharp payoff (never dry lectures).
-- NEVER pick boring video intros/greetings in the opening 0:00-0:45 (e.g. "welcome back", "hari ini kita bahas", channel plugs) unless an immediate, explosive hook or climax happens right there.
-- Opens cleanly on a strong hook, provocative question, tension beat, or clear story setup (never mid-thought or with unexplained references like "as I said before").
-- Delivers ONE complete moment/arc/answer and closes STRICTLY AFTER the final explanation, reaction, or punchline finishes cleanly (never stopping on an unanswered question, a short setup like "Oke."/"Semenit.", or right before a "tapi/karena/makanya/but/because" continuation).
-- Targets {low:.0f} to {high:.0f} seconds (hard minimum {min_s:.0f}s whenever the transcript permits; up to {soft_high:.0f}s soft tolerance strictly so the speaker finishes the final sentence/punchline cleanly).
+Pick {count} distinct viral-potential clips spread across this section (return at least {target} non-overlapping clips whenever the section is long enough). Focus on MOMENTS that hook scrolling strangers:
+- High-retention priority: unfiltered emotional reactions, funny banter/punchlines, bold hot takes, heated debates/conflict, surprising confessions, plot twists, tense gaming climaxes/fails, or vivid stories. Insights belong ONLY when anchored by a sharp hook and unexpected payoff (never dry lectures).
+- Strictly REJECT: boring greetings/intros (especially 0:00-0:45 channel plugs or "welcome back"), sponsor reads, promo codes, "like & subscribe" reminders, or bland summaries.
+- Open immediately on a hook, tension line, provocative question, or story turn (skip dead throat-clearing preamble).
+- Deliver ONE complete moment/arc and close STRICTLY AFTER the payoff, answer, or punchline resolves (never stop on an unanswered question or right before a "tapi/karena/makanya/but/because" continuation).
+- Match duration naturally to the moment within {low:.0f} to {high:.0f} seconds (hard min {min_s:.0f}s; soft cap {soft_high:.0f}s strictly to finish a punchline cleanly). Let snappy punchlines stay concise (20-35s) and full stories play out naturally (40-70s) without artificial padding.
 {strategy_instruction}- Does not overlap another clip you pick.
 {focus_instruction}
-Score each clip from 0 to 100 for how likely a stranger scrolling shorts will watch it to the end.
-Evaluate honestly: set `"standalone": false` if a stranger needs prior video context to understand it, and `"story_complete": false` if it cuts off mid-explanation or before the payoff.
+Score each clip honestly using four 0-25 sub-scores (`hook_score` first 3s scroll-stop power, `emotion_score` reaction/humor/tension/stakes, `payoff_score` strong resolution/twist, `standalone_score` understandable to a total stranger) and set `"score"` to their sum (0-100).
+Set `"standalone": false` if a stranger needs prior video context to understand it, and `"story_complete": false` if it cuts off mid-explanation or before the payoff.
 {language_instruction}
-
+{context_header}
 Answer with JSON only, in this shape:
-{{"clips": [{{"first": <segment number>, "last": <segment number>, "peak": <optional climax segment number inside clip>, "score": <0-100>, "title": "...", "caption": "...", "hook_opening": "<brief reason first 3s hooks viewer>", "payoff_closing": "<how clip lands/resolves cleanly>", "standalone": true, "story_complete": true}}]}}
+{{"clips": [{{"first": <segment number>, "last": <segment number>, "peak": <optional climax segment number inside clip>, "moment_type": "<story|punchline|hot_take|conflict|revelation|climax|insight>", "hook_score": <0-25>, "emotion_score": <0-25>, "payoff_score": <0-25>, "standalone_score": <0-25>, "score": <0-100>, "title": "...", "caption": "...", "hook_opening": "<brief reason first 3s hooks viewer>", "payoff_closing": "<how clip lands/resolves cleanly>", "standalone": true, "story_complete": true}}]}}
 
 Transcript:
 {lines}
@@ -71,23 +90,25 @@ TOPUP_PROMPT = """You previously selected {have} valid clip(s) from this transcr
 Already selected time ranges (DO NOT repeat or overlap these):
 {picked}
 
-Pick {ask} NEW distinct viral moments from the unused parts of the transcript (each {low:.0f} to {high:.0f} seconds, up to {soft_high:.0f}s soft tolerance to finish the last sentence cleanly, complete standalone thoughts, never boring video intros, non-overlapping, scored 0-100).
+Pick {ask} NEW distinct viral moments from the unused parts of the transcript (each {low:.0f} to {high:.0f} seconds, up to {soft_high:.0f}s soft tolerance to finish the last sentence cleanly, complete standalone thoughts, never boring video intros or sponsors, non-overlapping, scored 0-100).
 {strategy_instruction}{focus_instruction}{language_instruction}
 
 Answer with JSON only, in this shape:
-{{"clips": [{{"first": <segment number>, "last": <segment number>, "peak": <optional climax segment number inside clip>, "score": <0-100>, "title": "...", "caption": "...", "hook_opening": "...", "payoff_closing": "...", "standalone": true, "story_complete": true}}]}}
+{{"clips": [{{"first": <segment number>, "last": <segment number>, "peak": <optional climax segment number inside clip>, "moment_type": "<story|punchline|hot_take|conflict|revelation|climax|insight>", "hook_score": <0-25>, "emotion_score": <0-25>, "payoff_score": <0-25>, "standalone_score": <0-25>, "score": <0-100>, "title": "...", "caption": "...", "hook_opening": "...", "payoff_closing": "...", "standalone": true, "story_complete": true}}]}}
 
 Transcript:
 {lines}
 """
 
-GLOBAL_RANK_PROMPT = """You are the Head Editor making the final cut across ALL candidate clips from an entire video (content type: {content_type}).
+GLOBAL_RANK_PROMPT = """You are the Head Editor making the final cut across ALL candidate clips from an entire video (content type: {content_type}{video_hint}).
 
 Select up to {num_clips} BEST, non-overlapping, diverse viral clips from the candidate list below, ranked from strongest to weakest.
 Rules:
-- Compare every candidate globally across the full video: prioritize genuine viral moments (reactions, humor, tension, conflict, plot twists, sharp punchlines, high-stakes stories) with an unmistakable opening hook, complete arc, and finished ending.
-- Reject dull video intros, filler transitions, or clips whose closing_text cuts off mid-explanation.
-- Maximize diversity: avoid picking two clips that repeat the same point or beat unless no better alternatives exist.
+- Read EVERY candidate's actual `transcript` text carefully. Judge by the real spoken words and audience signals (`replayed_pct`, `reactions`, `audio_peak`), NEVER blindly trust Stage 1 titles or scores.
+- Prioritize irresistible opening hooks (strong first 1-2 lines), genuine emotion/humor/conflict/twists, high stakes, and complete satisfying endings.
+- Ruthlessly drop candidates whose `transcript` turns out to be dull filler, slow small-talk, sponsor/promo plugs, generic channel intros, or cuts off before the payoff.
+- Notice `source="audience_peak"` candidates are high-retention spikes detected directly from viewer replays/reactions: promote them if the transcript proves a real viral moment, or reject them if it is an ad/intro.
+- Maximize variety: avoid picking two clips covering the same repeated point unless no better distinct moments remain.
 {focus_rule}{language_instruction}
 
 Answer with JSON only, using exact candidate `id` integers from the list:
@@ -123,9 +144,11 @@ For each clip below, you are given:
 - `[CLIP]`: the currently selected segments (marked `first`..`last`)
 - `[AFTER]`: up to 10 segments right after the current end
 
-Your ONLY job is to tighten or extend `first` and `last` so EVERY clip opens cleanly and finishes its thought/punchline completely:
-1. OPENING (`first`): If `[CLIP]` begins mid-sentence, with an orphan tail, or misses a 1-2 line hook/question right inside `[BEFORE]`, pull `first` earlier into `[BEFORE]`. Never pull in unrelated banter.
-2. ENDING (`last`): If `[CLIP]` ends mid-explanation, on a question, on a short setup ("Oke.", "Semenit."), or right before `[AFTER]` delivers the "tapi/karena/makanya/but/because" payoff or punchline, extend `last` into `[AFTER]` until the speaker genuinely lands the point!
+Your ONLY job is to tighten or extend `first` and `last` so EVERY clip opens on an immediate scroll-stopping hook and finishes its thought/punchline completely:
+1. OPENING (`first`): Look at the first 1-3 lines of `[CLIP]` and `[BEFORE]`.
+   - If `[CLIP]` begins mid-sentence, with an orphan tail, or misses a 1-2 line question/setup/hook inside `[BEFORE]`, pull `first` earlier into `[BEFORE]`.
+   - Conversely, if `[CLIP]` starts with dead throat-clearing or weak filler preamble ("jadi gini ya guys...", "oke lanjut...", "sebenarnya waktu itu kan...") right before the actual hook/conflict line inside `[CLIP]`, advance `first` forward so the clip opens straight on the sharp hook (keeping duration >= {min_s:.0f}s). Never pull in unrelated banter.
+2. ENDING (`last`): If `[CLIP]` ends mid-explanation, on an unanswered question, on a short setup ("Oke.", "Semenit."), or right before `[AFTER]` delivers the "tapi/karena/makanya/but/because" payoff or punchline, extend `last` into `[AFTER]` until the speaker genuinely lands the point.
 3. DURATION: Keep each clip between {low:.0f}s and {high:.0f}s (allowing up to {soft_high:.0f}s soft tolerance strictly so the final sentence/punchline completes naturally). Do not make clips shorter than {min_s:.0f}s.
 4. Keep `first` and `last` strictly within the segment numbers shown for that clip. If the existing bounds are already crisp and complete, return the exact same `first` and `last`.
 
@@ -190,12 +213,18 @@ def clean_caption(caption: Optional[str]) -> str:
 
 
 def _windows(segments: List[Dict]) -> List[range]:
-    """Split segment indexes into windows that fit WINDOW_CHARS, overlapping a little."""
+    """Split segment indexes into focused windows (adaptive up to 32k on multi-hour VODs), overlapping cleanly."""
+    total_chars = sum(len(str(s.get("text") or "")) + 20 for s in segments)
+    win_chars = (
+        min(32_000, max(WINDOW_CHARS, math.ceil(total_chars / 6)))
+        if total_chars > 96_000
+        else WINDOW_CHARS
+    )
     windows: List[range] = []
     start = 0
     while start < len(segments):
         size, end = 0, start
-        while end < len(segments) and (end == start or size + len(segments[end]["text"]) + 16 <= WINDOW_CHARS):
+        while end < len(segments) and (end == start or size + len(segments[end]["text"]) + 16 <= win_chars):
             size += len(segments[end]["text"]) + 16
             end += 1
         windows.append(range(start, end))
@@ -367,9 +396,18 @@ def _to_highlight(
     if end <= start + 0.5:
         return None
     try:
-        score = max(0, min(100, int(round(float(clip.get("score", 50))))))
+        sub_keys = ("hook_score", "emotion_score", "payoff_score", "standalone_score")
+        sub_vals = [clip.get(k) for k in sub_keys]
+        if all(v is not None for v in sub_vals):
+            total_sub = sum(max(0.0, min(25.0, float(v))) for v in sub_vals)
+            score = max(0, min(100, int(round(total_sub))))
+        else:
+            score = max(0, min(100, int(round(float(clip.get("score", 50))))))
     except (TypeError, ValueError):
-        score = 50
+        try:
+            score = max(0, min(100, int(round(float(clip.get("score", 50))))))
+        except (TypeError, ValueError):
+            score = 50
     heat = _heatmap_max(heatmap, start, end)
 
     peak_time = _heatmap_peak_time(heatmap, start, end) if content_type == "gaming" else None
@@ -386,6 +424,8 @@ def _to_highlight(
     title = clean_caption(clip.get("title")) or "Highlight"
     open_txt = " ".join(str(segments[i]["text"]) for i in range(first, min(last + 1, first + 2)))[:220]
     close_txt = " ".join(str(segments[i]["text"]) for i in range(max(first, last - 1), last + 1))[:220]
+    full_txt = " ".join(str(segments[i]["text"]) for i in range(first, last + 1)).strip()[:750]
+    moment_type = str(clip.get("moment_type") or "").strip()[:32]
     return {
         "start_time": round(start, 2),
         "end_time": round(end, 2),
@@ -400,6 +440,8 @@ def _to_highlight(
         "_payoff_closing": clean_caption(clip.get("payoff_closing"))[:180],
         "_opening_text": open_txt,
         "_closing_text": close_txt,
+        "_full_text": full_txt,
+        "_moment_type": moment_type,
     }
 
 
@@ -435,22 +477,74 @@ def _format_ts(seconds: float) -> str:
     return f"{int(mins):02d}:{secs:04.1f}"
 
 
+def _heatmap_line_badge(
+    heatmap: Optional[List[Dict]],
+    start: float,
+    end: float,
+    *,
+    content_type: str = "talk",
+) -> str:
+    """Return [REPLAYED XX%] inline cue using prominence filtering on talk videos and raw heat on gaming."""
+    if not heatmap:
+        return ""
+    best_raw = 0.0
+    best_eff = 0.0
+    best_prom = 0.0
+    for bucket in heatmap:
+        bs = float(bucket.get("start", 0.0))
+        be = float(bucket.get("end", 0.0))
+        if be <= start or bs >= end:
+            continue
+        rv = float(bucket.get("value", 0.0))
+        ev = float(bucket.get("eff", rv))
+        pv = float(bucket.get("prom", rv))
+        if rv > best_raw:
+            best_raw = rv
+        if ev > best_eff:
+            best_eff = ev
+            best_prom = pv
+    if content_type == "gaming":
+        return f" [REPLAYED {round(best_raw * 100)}%]" if best_raw >= 0.60 else ""
+    many_buckets = len(heatmap) > 3
+    if many_buckets and start < 20.0 and not (best_prom >= 0.62 and best_raw >= 0.88):
+        return ""
+    if (many_buckets and best_eff >= 0.60) or (not many_buckets and best_raw >= 0.60):
+        return f" [REPLAYED {round(best_raw * 100)}%]"
+    return ""
+
+
 def _format_window_lines(
     segments: List[Dict],
     window: range,
     heatmap: Optional[List[Dict]] = None,
     *,
     include_replayed: bool = True,
+    content_type: str = "talk",
     topic_boundaries: Optional[Set[int]] = None,
+    chapter_starts: Optional[Dict[int, str]] = None,
+    reaction_tags_by_seg: Optional[Dict[int, List[str]]] = None,
+    audio_surge_segs: Optional[Set[int]] = None,
 ) -> str:
     lines: List[str] = []
     for i in window:
-        if topic_boundaries and i > window.start and i in topic_boundaries:
-            lines.append("--- [TOPIC SHIFT] ---")
+        if i > window.start:
+            if chapter_starts and i in chapter_starts:
+                lines.append(f"--- [CHAPTER: {chapter_starts[i]}] ---")
+            elif topic_boundaries and i in topic_boundaries:
+                lines.append("--- [TOPIC SHIFT] ---")
         seg = segments[i]
-        heat = _heatmap_max(heatmap, seg["start"], seg["end"]) if (include_replayed and heatmap) else 0.0
-        tag = f" [REPLAYED {round(heat * 100)}%]" if heat >= 0.60 else ""
-        lines.append(f"{i} [{_format_ts(seg['start'])}]{tag} {seg['text']}")
+        badges: List[str] = []
+        if include_replayed and heatmap:
+            r_tag = _heatmap_line_badge(heatmap, seg["start"], seg["end"], content_type=content_type)
+            if r_tag:
+                badges.append(r_tag.strip())
+        if reaction_tags_by_seg and i in reaction_tags_by_seg:
+            for lbl in reaction_tags_by_seg[i][:2]:
+                badges.append(f"[{lbl}]")
+        if audio_surge_segs and i in audio_surge_segs:
+            badges.append("[AUDIO SURGE]")
+        tag_str = (" " + " ".join(badges)) if badges else ""
+        lines.append(f"{i} [{_format_ts(seg['start'])}]{tag_str} {seg['text']}")
     return "\n".join(lines)
 
 
@@ -467,35 +561,75 @@ def _global_rank_candidates(
     lang_rule: str,
     llm_fn: LLMFn,
     cancel_event: Optional[threading.Event] = None,
+    video_title: str = "",
+    reaction_tags_by_seg: Optional[Dict[int, List[str]]] = None,
+    audio_surge_segs: Optional[Set[int]] = None,
 ) -> List[Dict]:
-    """Stage 2 Head-Editor ranking across all candidates from the entire video."""
+    """Stage 2 Head-Editor ranking across all candidates reading full clip transcripts and signals."""
     if len(candidates) <= 1:
         return candidates
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("CANCELLED_BY_USER")
 
-    pool = sorted(candidates, key=lambda h: h["score"], reverse=True)[: max(24, num_clips * 3)]
+    sorted_cands = sorted(candidates, key=lambda h: h["score"], reverse=True)
+    pool_limit = max(20, num_clips * 3)
+    pool = sorted_cands[:pool_limit]
+    # Keep signal-anchored safety-net candidates visible to Stage 2 even when pool is full.
+    pool_ids = {id(c) for c in pool}
+    for extra in sorted_cands[pool_limit:]:
+        if extra.get("_from_signal_anchor") and id(extra) not in pool_ids and len(pool) < pool_limit + 3:
+            pool.append(extra)
+            pool_ids.add(id(extra))
+
     compact = []
     for cid, h in enumerate(pool):
-        compact.append({
+        f_idx = h.get("_first_idx")
+        l_idx = h.get("_last_idx")
+        rx_labels: List[str] = []
+        has_aud_peak = bool(h.get("_audio_peak"))
+        if isinstance(f_idx, int) and isinstance(l_idx, int):
+            if reaction_tags_by_seg:
+                seen_rx: Set[str] = set()
+                for si in range(f_idx, l_idx + 1):
+                    for lbl in reaction_tags_by_seg.get(si, ()):
+                        if lbl not in seen_rx:
+                            seen_rx.add(lbl)
+                            rx_labels.append(lbl)
+            if audio_surge_segs and not has_aud_peak:
+                has_aud_peak = any(si in audio_surge_segs for si in range(f_idx, l_idx + 1))
+
+        transcript_body = h.get("_full_text") or " ... ".join(
+            part for part in (h.get("_opening_text") or "", h.get("_closing_text") or "") if part
+        )
+        entry: Dict = {
             "id": cid,
             "time": f"{_format_ts(h['start_time'])}-{_format_ts(h['end_time'])}",
             "duration_s": round(h["end_time"] - h["start_time"], 1),
             "stage1_score": h["score"],
+            "source": "audience_peak" if h.get("_from_signal_anchor") else "llm",
             "title": h.get("title", ""),
-            "hook_opening": h.get("_hook_opening") or "",
-            "payoff_closing": h.get("_payoff_closing") or "",
-            "opening_text": h.get("_opening_text") or "",
-            "closing_text": h.get("_closing_text") or "",
-        })
+            "transcript": transcript_body,
+        }
+        if h.get("_moment_type"):
+            entry["moment_type"] = h["_moment_type"]
+        if h.get("heat_score"):
+            entry["replayed_pct"] = h["heat_score"]
+        if rx_labels:
+            entry["reactions"] = rx_labels[:4]
+        if has_aud_peak:
+            entry["audio_peak"] = True
+        compact.append(entry)
+
     focus_rule = (
         f"- STRICT MOMENT FOCUS: Keep ONLY candidates directly relevant to: {clean_focus}. "
         "Reject off-topic candidates even if their stage1_score is high.\n"
         if clean_focus
         else ""
     )
+    video_hint = f", title: {video_title[:80]}" if video_title else ""
     prompt = GLOBAL_RANK_PROMPT.format(
         content_type=content_type,
+        video_hint=video_hint,
         num_clips=num_clips,
         focus_rule=focus_rule,
         language_instruction=lang_rule,
@@ -956,6 +1090,9 @@ def get_highlights(
     min_clip_s: Optional[float] = None,
     max_clip_s: Optional[float] = None,
     polish_boundaries: bool = False,
+    video_title: Optional[str] = None,
+    video_channel: Optional[str] = None,
+    chapters: Optional[List[Dict]] = None,
 ) -> Dict:
     """Return {"highlights": [...]} sorted by score, using LLM or Zero-API local scoring."""
     resolved_llm_fn = llm_fn or call_llm
@@ -972,6 +1109,11 @@ def get_highlights(
     topic_bounds = segment_topics_texttiling(segments)
     topic_bound_set = set(topic_bounds)
     content_type = detect_content_type(segments, duration, heatmap=heatmap, topic_boundaries=topic_bounds)
+
+    # Compute optional local acoustic signals once if media file is already available (0 extra downloads)
+    audio_signals: Optional[Tuple[List[float], List[float], List[float]]] = None
+    if media_path and os.path.isfile(media_path):
+        audio_signals = compute_audio_signals(media_path, duration)
 
     # Resolve target clip duration window (+8s soft grace for finishing sentences/punchlines cleanly)
     explicit_bounds = min_clip_s is not None or max_clip_s is not None
@@ -1010,6 +1152,8 @@ def get_highlights(
             compile_mode=compile_mode,
             clip_language=lang_code,
             reactions=transcript.get("reactions"),
+            chapters=chapters,
+            audio_signals=audio_signals,
         )
         return {"highlights": local_picks, "mode": "zero_api", "content_type": content_type}
 
@@ -1021,29 +1165,104 @@ def get_highlights(
         return {"highlights": compiled, "mode": "compile", "content_type": content_type}
 
     target = min(num_clips, max(1, int(duration // max(12.0, eff_min_s))))
-    wanted = min(22, max(num_clips + 2, int(math.ceil(num_clips * 1.3))))
+    wanted = min(28, max(num_clips * 2 + 2, 8))
     clean_focus = " ".join(str(focus_prompt or "").split())[:240]
     focus_instruction = f"- MUST focus specifically on moments matching: {clean_focus}\n" if clean_focus else ""
     strategy_rule = _strategy_instruction(content_type)
-    include_replayed = content_type == "gaming"
+    include_replayed = bool(heatmap) and content_type != "listicle"
+    enriched_heatmap = compute_heatmap_prominence(heatmap) if include_replayed else []
     prompt_low = eff_min_s if explicit_bounds else (SOFT_MIN_CLIP_SECONDS if duration >= 28.0 else MIN_CLIP_SECONDS)
-    prompt_high = eff_max_s if explicit_bounds else SOFT_MAX_CLIP_SECONDS
+    prompt_high = eff_max_s if explicit_bounds else DEFAULT_AUTO_MAX_CLIP_SECONDS
     prompt_soft_high = eff_soft_max_s
+
+    # Map chapters, reaction markers, and vocal audio surges to segment indexes for LLM cues
+    seg_starts = [float(s["start"]) for s in segments]
+    n_segs = len(segments)
+    chapter_starts: Dict[int, str] = {}
+    if chapters:
+        for ch in chapters:
+            cs = float(ch.get("start", 0.0))
+            ct = " ".join(str(ch.get("title") or "").split()).strip()[:80]
+            if ct and cs >= 1.0 and n_segs > 0:
+                idx = max(0, min(n_segs - 1, bisect.bisect_right(seg_starts, cs) - 1))
+                chapter_starts.setdefault(idx, ct)
+
+    reaction_tags_by_seg: Dict[int, List[str]] = {}
+    rx_events = _collect_reaction_events(segments, transcript.get("reactions"))
+    if rx_events and n_segs > 0:
+        for ts, kind, _w in rx_events:
+            lbl = _REACTION_LABELS.get(kind)
+            if not lbl:
+                continue
+            si = max(0, min(n_segs - 1, bisect.bisect_right(seg_starts, ts) - 1))
+            if ts <= float(segments[si]["end"]) + 1.5:
+                bucket = reaction_tags_by_seg.setdefault(si, [])
+                if lbl not in bucket:
+                    bucket.append(lbl)
+
+    audio_surge_segs: Set[int] = set()
+    if audio_signals is not None:
+        loud, excite, burst = audio_signals
+        if any(v > 0.0 for v in loud) or any(v > 0.0 for v in burst):
+            n_aud = min(len(loud), len(excite), len(burst))
+            scored_aud: List[Tuple[float, int]] = []
+            for si, seg in enumerate(segments):
+                lo = max(0, int(math.floor(float(seg["start"]))))
+                hi = min(n_aud, max(lo + 1, int(math.ceil(float(seg["end"])))))
+                if lo >= hi:
+                    continue
+                peak_combo = max(0.50 * loud[k] + 0.25 * excite[k] + 0.25 * burst[k] for k in range(lo, hi))
+                peak_burst = max(burst[k] for k in range(lo, hi))
+                if peak_combo >= 0.65 or peak_burst >= 0.72:
+                    scored_aud.append((max(peak_combo, peak_burst), si))
+            scored_aud.sort(reverse=True)
+            for _sc, si in scored_aud[: max(6, int(n_segs * 0.08))]:
+                audio_surge_segs.add(si)
+
+    context_lines: List[str] = []
+    clean_vtitle = " ".join(str(video_title or "").split()).strip()[:120]
+    clean_vchan = " ".join(str(video_channel or "").split()).strip()[:80]
+    if clean_vtitle or clean_vchan:
+        meta_parts = []
+        if clean_vtitle:
+            meta_parts.append(f"Title: {clean_vtitle}")
+        if clean_vchan:
+            meta_parts.append(f"Channel: {clean_vchan}")
+        meta_parts.append(f"Content type: {content_type}")
+        context_lines.append("Video context: " + " | ".join(meta_parts))
+    if chapters:
+        chap_summary = ", ".join(
+            f"{_format_ts(float(c.get('start', 0.0)))} {str(c.get('title') or '')[:35]}"
+            for c in chapters[:15]
+        )
+        if chap_summary:
+            context_lines.append(f"Chapters: {chap_summary}")
+    context_header = ("\n".join(context_lines) + "\n") if context_lines else ""
 
     def _run_stage1_window(win_idx: int, window: range):
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("CANCELLED_BY_USER")
         span = segments[window.stop - 1]["end"] - segments[window.start]["start"]
-        count = wanted if len(windows) == 1 else min(18, max(2, math.ceil(wanted * span / max(duration, 1))))
-        win_target = target if len(windows) == 1 else min(count, max(1, math.ceil(target * span / max(duration, 1))))
+        count = wanted if len(windows) == 1 else min(14, max(4, math.ceil(wanted * span / max(duration, 1)) + 1))
+        win_target = target if len(windows) == 1 else min(count, max(2, math.ceil(target * span / max(duration, 1))))
         lines = _format_window_lines(
             segments,
             window,
-            heatmap=heatmap,
+            heatmap=enriched_heatmap if include_replayed else None,
             include_replayed=include_replayed,
-            topic_boundaries=topic_bound_set if not include_replayed else None,
+            content_type=content_type,
+            topic_boundaries=topic_bound_set if content_type != "gaming" else None,
+            chapter_starts=chapter_starts or None,
+            reaction_tags_by_seg=reaction_tags_by_seg or None,
+            audio_surge_segs=audio_surge_segs or None,
+        )
+        replay_legend = (
+            "- `[REPLAYED XX%]`: Most Replayed viewer spike on YouTube\n"
+            if include_replayed
+            else ""
         )
         prompt = PROMPT.format(
+            replay_legend=replay_legend,
             count=count,
             target=win_target,
             low=prompt_low,
@@ -1053,6 +1272,7 @@ def get_highlights(
             strategy_instruction=strategy_rule,
             focus_instruction=focus_instruction,
             language_instruction=lang_rule,
+            context_header=context_header,
             lines=lines,
         )
         clips = call_highlight_api(prompt, llm_fn=resolved_llm_fn, cancel_event=cancel_event)
@@ -1097,7 +1317,7 @@ def get_highlights(
                     raise
                 error = e
     else:
-        max_workers = min(3, len(windows))
+        max_workers = min(5, len(windows))
         win_results: Dict[int, tuple] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {executor.submit(_run_stage1_window, wi, w): wi for wi, w in enumerate(windows)}
@@ -1149,9 +1369,13 @@ def get_highlights(
                 lines=_format_window_lines(
                     segments,
                     window,
-                    heatmap=heatmap,
+                    heatmap=enriched_heatmap if include_replayed else None,
                     include_replayed=include_replayed,
-                    topic_boundaries=topic_bound_set if not include_replayed else None,
+                    content_type=content_type,
+                    topic_boundaries=topic_bound_set if content_type != "gaming" else None,
+                    chapter_starts=chapter_starts or None,
+                    reaction_tags_by_seg=reaction_tags_by_seg or None,
+                    audio_surge_segs=audio_surge_segs or None,
                 ),
             )
             try:
@@ -1173,8 +1397,28 @@ def get_highlights(
             ]
             highlights = _drop_overlaps(found)
 
-    # Stage 2 Global Head-Editor Ranking: compare all candidates globally across the whole video
-    if len(highlights) > num_clips or (clean_focus and len(highlights) >= 2):
+    # Hybrid Signal-Anchored Safety Net (0 extra LLM calls):
+    # inject top uncovered Most Replayed / Reaction spikes into Stage 2 so missed viral moments compete fairly.
+    if not clean_focus and polish_boundaries and len(segments) >= 8 and (heatmap or transcript.get("reactions")):
+        safety_cands = build_signal_anchor_candidates(
+            segments,
+            duration,
+            highlights,
+            heatmap=heatmap,
+            reactions=transcript.get("reactions"),
+            min_clip_s=eff_min_s,
+            max_clip_s=eff_max_s,
+            limit=3,
+        )
+        if safety_cands:
+            highlights.extend(safety_cands)
+
+    # Stage 2 Global Head-Editor Ranking: read full clip transcripts and real audience signals
+    if (
+        len(highlights) > num_clips
+        or (clean_focus and len(highlights) >= 2)
+        or (polish_boundaries and len(highlights) >= 2 and any(h.get("_from_signal_anchor") for h in highlights))
+    ):
         highlights = _global_rank_candidates(
             highlights,
             num_clips=num_clips,
@@ -1183,6 +1427,9 @@ def get_highlights(
             lang_rule=lang_rule,
             llm_fn=resolved_llm_fn,
             cancel_event=cancel_event,
+            video_title=clean_vtitle,
+            reaction_tags_by_seg=reaction_tags_by_seg or None,
+            audio_surge_segs=audio_surge_segs or None,
         )
 
     # Post-Stage-2 Focused Rescue Pass: if Stage 2 / focus filtering left too few clips (e.g. Gemini-A2 1 clip),

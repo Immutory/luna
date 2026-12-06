@@ -1274,8 +1274,8 @@ class ProcessRequest(BaseModel):
     ]
     num_clips: int = Field(5, ge=1, le=15)
     clip_duration_mode: Literal["auto", "custom"] = "auto"
-    min_clip_sec: int = Field(40, ge=35, le=85)
-    max_clip_sec: int = Field(55, ge=40, le=90)
+    min_clip_sec: int = Field(20, ge=15, le=85)
+    max_clip_sec: int = Field(70, ge=20, le=90)
     aspect_ratio: str = "9:16"
     use_face_detect: bool = False
     framing_mode: Literal["auto", "dual_face", "gaming"] = "auto"
@@ -1348,8 +1348,8 @@ class ProcessRequest(BaseModel):
         elif self.framing_mode in ("dual_face", "gaming"):
             self.use_face_detect = True
         if self.clip_duration_mode == "auto":
-            self.min_clip_sec = 40
-            self.max_clip_sec = 55
+            self.min_clip_sec = 20
+            self.max_clip_sec = 70
         elif self.max_clip_sec < self.min_clip_sec + 5:
             raise ValueError("Max clip duration must be at least 5 seconds greater than min clip duration.")
         return self

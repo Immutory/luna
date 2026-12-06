@@ -327,6 +327,26 @@ def _extract_heatmap(info: Dict) -> List[Dict]:
     return heatmap
 
 
+def _extract_chapters(info: Dict) -> List[Dict]:
+    """Normalize yt-dlp video chapters into [{start, end, title}] sorted by start time."""
+    chapters: List[Dict] = []
+    for item in (info.get("chapters") or []):
+        if not isinstance(item, dict):
+            continue
+        title = " ".join(str(item.get("title") or "").split()).strip()[:100]
+        if not title:
+            continue
+        try:
+            s = max(0.0, float(item["start_time"]))
+            e = float(item["end_time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if e > s:
+            chapters.append({"start": round(s, 2), "end": round(e, 2), "title": title})
+    chapters.sort(key=lambda c: c["start"])
+    return chapters[:80]
+
+
 def _extract_subtitle_tracks(info: Dict) -> Dict[str, Dict[str, Dict[str, str]]]:
     """Extract compact json3/vtt subtitle URL maps from yt-dlp info metadata."""
     out: Dict[str, Dict[str, Dict[str, str]]] = {"manual": {}, "auto": {}}
@@ -361,6 +381,8 @@ def _populate_download_info(info: Dict) -> Dict:
         "duration": info.get("duration") or 0,
         "language": str(info.get("language") or "").strip(),
         "heatmap": _extract_heatmap(info),
+        "chapters": _extract_chapters(info),
+        "categories": [str(c).strip() for c in (info.get("categories") or [])[:5] if str(c).strip()],
         "subtitle_tracks": _extract_subtitle_tracks(info),
     }
     with _LAST_DOWNLOAD_INFO_LOCK:
@@ -600,7 +622,15 @@ def probe_youtube_metadata(video_url: str) -> Dict:
     """Fetch metadata (duration, title, channel, Most Replayed heatmap) without downloading video."""
     local_path = _resolve_local_path(video_url)
     if local_path:
-        return {"id": "", "title": Path(local_path).stem, "channel": "", "duration": 0, "heatmap": []}
+        return {
+            "id": "",
+            "title": Path(local_path).stem,
+            "channel": "",
+            "duration": 0,
+            "heatmap": [],
+            "chapters": [],
+            "categories": [],
+        }
 
     yt_dlp = _import_ytdlp()
     ydl_opts = {

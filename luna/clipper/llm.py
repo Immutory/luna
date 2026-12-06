@@ -64,7 +64,7 @@ def call_openai_llm(prompt: str, cancel_event: Optional[threading.Event] = None)
     client = OpenAI(api_key=require_openai_key(), base_url=base_url, timeout=60, max_retries=2)
     request = {
         "model": openai_model(),
-        "temperature": 0.7,
+        "temperature": 0.25,
         "messages": [{"role": "user", "content": prompt}],
     }
     if base_url not in _OPENAI_JSON_MODE_REJECTED_URLS:

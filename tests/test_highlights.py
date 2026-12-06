@@ -77,7 +77,7 @@ class TestHighlights(unittest.TestCase):
             return json.dumps({"clips": [{"first": first, "last": first + 5, "score": 50}]})
 
         with patch("luna.clipper.highlights.time.sleep"):
-            out = get_highlights(t, llm_fn=llm)
+            out = get_highlights(t, num_clips=10, llm_fn=llm)
         windows = highlights._windows([{"text": s["text"]} for s in t["segments"]])
         self.assertGreater(len(windows), 1)
         self.assertEqual(windows[1].start, windows[0].stop - highlights.WINDOW_OVERLAP_SEGMENTS)

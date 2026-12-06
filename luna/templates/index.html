@@ -2806,7 +2806,7 @@
                 </svg>
               </button>
               <div id="clipDurationInfoPopover" class="luna-info-popover hidden left-0 top-full mt-2">
-                Auto targets 40-55s viral moments. Custom sets 35-90s (min 5s gap), with +8s soft grace so sentences finish cleanly.
+                Auto adapts cleanly between 20-70s (punchlines stay concise, stories finish whole). Custom sets 15-90s (min 5s gap), with +8s soft grace so sentences finish cleanly.
               </div>
             </div>
             <div id="aiDurationSegGroup" class="luna-seg-group" role="group" aria-label="Clip Duration Mode">
@@ -2823,13 +2823,13 @@
           </div>
 
           <div class="h-6 flex items-center">
-            <p id="aiAutoDurationNote" class="text-[11px] text-zinc-400 leading-none">40-55s target (+8s grace)</p>
+            <p id="aiAutoDurationNote" class="text-[11px] text-zinc-400 leading-none">20-70s natural arc (+8s grace)</p>
 
             <div id="aiCustomDurationRow" class="hidden flex items-center gap-2">
               <label for="aiMinDurationInput" class="flex items-center gap-1.5 text-[11px] text-zinc-400">
                 <span>Min</span>
                 <span class="luna-num-box">
-                  <input id="aiMinDurationInput" type="number" min="35" max="85" value="40" inputmode="numeric"
+                  <input id="aiMinDurationInput" type="number" min="15" max="85" value="20" inputmode="numeric"
                     class="luna-num-input"
                     onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveAiOptionsModal(); }"
                     onchange="syncAiCustomDurationInputs(true)" oninput="syncAiCustomDurationInputs(false)" />
@@ -2840,7 +2840,7 @@
               <label for="aiMaxDurationInput" class="flex items-center gap-1.5 text-[11px] text-zinc-400">
                 <span>Max</span>
                 <span class="luna-num-box">
-                  <input id="aiMaxDurationInput" type="number" min="40" max="90" value="55" inputmode="numeric"
+                  <input id="aiMaxDurationInput" type="number" min="20" max="90" value="70" inputmode="numeric"
                     class="luna-num-input"
                     onkeydown="if (event.key === 'Enter') { event.preventDefault(); saveAiOptionsModal(); }"
                     onchange="syncAiCustomDurationInputs(true)" oninput="syncAiCustomDurationInputs(false)" />
