@@ -822,7 +822,7 @@ def score_segments_locally(
 
     has_any_focus_hit = bool(focus_terms) and any(c["_focus_hits"] > 0 for c in raw_candidates)
 
-    for c in raw_candidates:
+    def _compute_cand_rank(c: Dict) -> None:
         if c["_wps"] < 0.55:
             pace_v = 0.05
         else:
@@ -852,6 +852,9 @@ def score_segments_locally(
         else:
             focus_boost = 2.2 * math.log1p(c["_focus_hits"]) if c["_focus_hits"] else 0.0
             c["_raw_rank"] = base * c["_lang_m"] * intro_mult + focus_boost
+
+    for c in raw_candidates:
+        _compute_cand_rank(c)
 
     # Zero-API does NOT invent arbitrary LLM-style percentages; keep score=None and rank strictly by _raw_rank.
     full_cands = sorted((c for c in raw_candidates if c["_is_full"]), key=lambda x: x["_raw_rank"], reverse=True)
@@ -930,6 +933,92 @@ def score_segments_locally(
                 continue
             if _is_eligible(cand, chosen, 0.0, 0.55):
                 chosen.append(cand)
+
+    # Pass 4 (single-topic fallback): relax lexical Jaccard cap while keeping strict 0% overlap
+    if len(chosen) < num_clips:
+        for cand in ordered_pool:
+            if len(chosen) >= num_clips:
+                break
+            if cand in chosen:
+                continue
+            if _is_eligible(cand, chosen, 0.0, 1.0):
+                chosen.append(cand)
+
+    def _unused_timeline_gaps() -> List[Tuple[float, float]]:
+        t_start = float(segments[0]["start"])
+        t_end = max(eff_duration, float(segments[-1]["end"]))
+        sorted_c = sorted(chosen, key=lambda x: x["start_time"])
+        gaps: List[Tuple[float, float]] = []
+        cursor = t_start
+        for item in sorted_c:
+            if float(item["start_time"]) > cursor + 0.5:
+                gaps.append((cursor, float(item["start_time"])))
+            cursor = max(cursor, float(item["end_time"]))
+        if t_end > cursor + 0.5:
+            gaps.append((cursor, t_end))
+        return gaps
+
+    def _fill_unused_gaps(min_gap_dur: float) -> None:
+        if len(chosen) >= num_clips or n < 1:
+            return
+        min_allowed = max(8.0, float(min_gap_dur))
+        gap_cands: List[Dict] = []
+        for gap_lo, gap_hi in _unused_timeline_gaps():
+            if gap_hi - gap_lo < min_allowed:
+                continue
+            seg_indices = [
+                si
+                for si in range(n)
+                if float(segments[si]["start"]) >= gap_lo + 0.15
+                and float(segments[si]["end"]) <= gap_hi - 0.35
+            ]
+            if not seg_indices:
+                continue
+            pos = 0
+            while pos < len(seg_indices):
+                s_idx = seg_indices[pos]
+                e_pos = pos
+                start_t = float(segments[s_idx]["start"])
+                while (
+                    e_pos + 1 < len(seg_indices)
+                    and float(segments[seg_indices[e_pos + 1]]["end"]) - start_t <= eff_max_s
+                ):
+                    e_pos += 1
+                    cur_d = float(segments[seg_indices[e_pos]]["end"]) - start_t
+                    if cur_d >= min_allowed and _is_natural_break(seg_indices[e_pos]):
+                        break
+                e_idx = seg_indices[e_pos]
+                span = float(segments[e_idx]["end"]) - start_t
+                if span >= min_allowed:
+                    before_len = len(raw_candidates)
+                    _append_candidate(s_idx, e_idx)
+                    if len(raw_candidates) > before_len:
+                        cand = raw_candidates[-1]
+                        cand["start_time"] = round(max(gap_lo, float(cand["start_time"])), 2)
+                        cand["end_time"] = round(min(gap_hi, float(cand["end_time"])), 2)
+                        if cand["end_time"] - cand["start_time"] >= min_allowed:
+                            _compute_cand_rank(cand)
+                            gap_cands.append(cand)
+                step_next = start_t + max(10.0, span * 0.65)
+                nxt_pos = pos + 1
+                while nxt_pos < len(seg_indices) and float(segments[seg_indices[nxt_pos]]["start"]) < step_next:
+                    nxt_pos += 1
+                pos = nxt_pos
+
+        gap_cands.sort(key=lambda x: x["_raw_rank"], reverse=True)
+        for cand in gap_cands:
+            if len(chosen) >= num_clips:
+                break
+            if _is_eligible(cand, chosen, 0.0, 1.0):
+                chosen.append(cand)
+
+    # Pass 5 (unused gap filler): fill unused stretches strictly without overlapping
+    if len(chosen) < num_clips:
+        _fill_unused_gaps(min_req)
+    if len(chosen) < num_clips:
+        short_floor = max(12.0, min(min_req, min_clip_s * 0.6))
+        if short_floor < min_req - 0.5:
+            _fill_unused_gaps(short_floor)
 
     chosen.sort(key=lambda x: x["_raw_rank"], reverse=True)
     return [

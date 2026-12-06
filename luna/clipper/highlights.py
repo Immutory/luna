@@ -536,13 +536,22 @@ def _global_rank_candidates(
             if len(reranked) >= num_clips:
                 break
         if reranked:
+            if not clean_focus and len(reranked) < num_clips:
+                for cid, cand in enumerate(pool):
+                    if len(reranked) >= num_clips:
+                        break
+                    if cid in seen_ids:
+                        continue
+                    cs, ce = cand["start_time"], cand["end_time"]
+                    if any(cs < h["end_time"] and h["start_time"] < ce for h in reranked):
+                        continue
+                    reranked.append(dict(cand))
             reranked.sort(key=lambda x: x["score"], reverse=True)
             return reranked
     except Exception as exc:
         if str(exc) == "CANCELLED_BY_USER":
             raise
         print(f"[highlights/stage2] global rank fallback to stage 1: {exc}", flush=True)
-    return pool[:num_clips]
     return pool[:num_clips]
 
 
@@ -1194,6 +1203,16 @@ def get_highlights(
             soft_max_s=eff_soft_max_s,
             cancel_event=cancel_event,
         )
+
+    # Top up from fallback_pool if strict filtering left fewer clips than target
+    if 0 < len(highlights) < target and fallback_pool:
+        for fb in sorted(fallback_pool, key=lambda h: h["score"], reverse=True):
+            if len(highlights) >= target:
+                break
+            fs, fe = fb["start_time"], fb["end_time"]
+            if any(fs < h["end_time"] and h["start_time"] < fe for h in highlights):
+                continue
+            highlights.append(fb)
 
     # Stage 3 Dedicated Boundary Polish: 1 compact finishing pass inspecting 6 segs before + 10 segs after each clip
     if polish_boundaries and highlights:

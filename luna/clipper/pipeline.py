@@ -10,6 +10,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from .clipper import crop_highlights_local
 from .config import llm_provider
 from .downloader import (
+    ActiveLivestreamError,
     _extract_youtube_video_id,
     _load_download_info_sidecar,
     _resolve_local_path,
@@ -172,6 +173,8 @@ def generate_shorts(
         else:
             try:
                 meta_info = probe_youtube_metadata(youtube_url)
+            except ActiveLivestreamError:
+                raise
             except Exception as meta_err:
                 print(f"[pipeline/fast] metadata probe fell back to full download ({meta_err})", flush=True)
                 meta_info = {}
@@ -202,6 +205,8 @@ def generate_shorts(
                 on_status("downloading")
             try:
                 audio_path = download_audio_only(youtube_url, out_dir=out_dir, progress_hook=progress_hook)
+            except ActiveLivestreamError:
+                raise
             except Exception as aud_err:
                 print(f"[pipeline/fast] audio-only stream notice: {aud_err}", flush=True)
                 audio_path = None
@@ -326,6 +331,8 @@ def generate_shorts(
                 used_partial_sections = True
             else:
                 source_path = None
+        except ActiveLivestreamError:
+            raise
         except Exception as sec_err:
             if str(sec_err) == "CANCELLED_BY_USER":
                 raise
@@ -372,9 +379,26 @@ def generate_shorts(
         **crop_kwargs,
     )
 
-    if not any(s.get("clip_url") for s in shorts):
+    successful_shorts = [s for s in shorts if s.get("clip_url")]
+    if not successful_shorts:
         errors = [s["error"] for s in shorts if s.get("error")]
         raise RuntimeError(f"All clips failed to render: {errors[0] if errors else 'unknown error'}")
+
+    requested_clips = max(1, int(num_clips))
+    generated_clips = len(successful_shorts)
+    failed_clips = len(shorts) - generated_clips
+    clip_count_note = ""
+    if generated_clips < requested_clips:
+        if failed_clips > 0:
+            clip_count_note = (
+                f"Generated {generated_clips} of {requested_clips} requested clips "
+                f"({failed_clips} failed to render)."
+            )
+        else:
+            clip_count_note = (
+                f"Generated {generated_clips} of {requested_clips} requested clips "
+                "(video duration or non-overlapping segment limits reached)."
+            )
 
     final_info = get_last_download_info() or info or meta_info
     scoring_mode = "local" if effective_zero_api else llm_provider()
@@ -383,6 +407,10 @@ def generate_shorts(
         "transcript": transcript,
         "highlights": all_highlights,
         "shorts": shorts,
+        "requested_clips": requested_clips,
+        "generated_clips": generated_clips,
+        "failed_clips": failed_clips,
+        "clip_count_note": clip_count_note,
         "title": final_info.get("title", ""),
         "channel": final_info.get("channel") or final_info.get("uploader", ""),
         "transcribe_provider": transcript.get("provider", "YouTube Captions"),

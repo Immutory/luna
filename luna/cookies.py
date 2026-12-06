@@ -152,7 +152,15 @@ def is_cookie_retryable_youtube_error(exc: BaseException) -> bool:
     text = str(exc).lower()
     if is_age_restricted_error(exc) or any(
         hard_block in text
-        for hard_block in ("private video", "members-only", "join this channel")
+        for hard_block in (
+            "private video",
+            "members-only",
+            "join this channel",
+            "livestream",
+            "live event will begin",
+            "premieres in",
+            "still in progress",
+        )
     ):
         return False
     return any(

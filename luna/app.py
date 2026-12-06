@@ -83,8 +83,10 @@ from .clipper.downloader import (
     CLIPPER_FORMAT_SORT,
     YOUTUBE_FORMAT_SORT,
     YTDLP_DOWNLOAD_TUNING,
+    ActiveLivestreamError,
     create_youtube_dl,
     prune_video_cache,
+    reject_active_livestream_filter,
 )
 from .clipper.highlights import clean_caption
 from .cookies import (
@@ -461,7 +463,14 @@ def friendly_error_message(
     when the network drops mid-fragment; the raw text tells the user nothing.
     """
     raw = str(exc).strip()
+    if isinstance(exc, ActiveLivestreamError):
+        return raw
     text = raw.lower()
+    if "this live event will begin" in text or "premieres in" in text:
+        return (
+            "This YouTube livestream or premiere has not started yet. "
+            "Wait until it finishes, then try again."
+        )
     if any(hint in text for hint in _NETWORK_ERROR_HINTS):
         return "The download was interrupted. Check your internet connection and try again."
     if is_age_restricted_error(exc):
@@ -823,6 +832,7 @@ def download_youtube_video(
         "outtmpl": os.path.join(output_dir, "video.%(ext)s"),
         "merge_output_format": "mp4",
         "noplaylist": True,
+        "match_filter": reject_active_livestream_filter,
     }
     if progress_hook:
         base_opts["progress_hooks"] = [progress_hook]
@@ -1043,6 +1053,7 @@ def download_mp3(
         "format": "bestaudio[format_note*=original]/bestaudio/ba*/best",
         "outtmpl": os.path.join(output_dir, "audio.%(ext)s"),
         "noplaylist": True,
+        "match_filter": reject_active_livestream_filter,
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
     }
     if progress_hook:
@@ -2471,6 +2482,15 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
             jobs[job_id]["results"] = cleaned_shorts
             jobs[job_id]["scoring_mode"] = result_scoring_mode
+            if isinstance(result, dict):
+                if result.get("requested_clips") is not None:
+                    jobs[job_id]["requested_clips"] = result.get("requested_clips")
+                if result.get("generated_clips") is not None:
+                    jobs[job_id]["generated_clips"] = result.get("generated_clips")
+                count_note = str(result.get("clip_count_note") or "").strip()
+                if count_note:
+                    jobs[job_id]["warning"] = count_note
+                    jobs[job_id]["logs"].append(count_note)
             jobs[job_id]["stage"] = "saving"
             jobs[job_id]["progress"] = 96.0
 
@@ -2841,6 +2861,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 "outtmpl": os.path.join(job_output_dir, "full.%(ext)s"),
                 "merge_output_format": "mp4",
                 "noplaylist": True,
+                "match_filter": reject_active_livestream_filter,
             }
             if progress_hook:
                 base_opts["progress_hooks"] = [progress_hook]

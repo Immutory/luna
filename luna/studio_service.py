@@ -2015,7 +2015,66 @@ def _prepare_ai_clip_ass_filter(
 
 
 def _escape_ffmpeg_filter_path(path: str) -> str:
-    return path.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    """Escape a path wrapped inside single quotes for libavfilter (e.g. ass=filename='...')."""
+    return path.replace("\\", "/").replace(":", r"\:").replace("'", r"'\\\''")
+
+
+_FFMPEG_NOISE_LINE_RE = re.compile(
+    r"^(?:"
+    r"ffmpeg\s+version|copyright\s|built\s+with|configuration:|"
+    r"lib(?:av|sw|postproc)\w*\s+\d+|"
+    r"input\s+#\d+|output\s+#\d+|metadata:|duration:|"
+    r"stream\s+#\d+|stream\s+mapping:|press\s+\[q\]|"
+    r"frame=\s*|size=\s*|"
+    r"(?:handler_name|vendor_id|creation_time|encoder|major_brand|minor_version|compatible_brands|side\s+data|title|language|timecode)\s*[:=]"
+    r")",
+    re.IGNORECASE,
+)
+_FFMPEG_ERROR_LINE_RE = re.compile(
+    r"\b(?:error|invalid|failed|cannot|unable|could not|no such|not found|denied|"
+    r"does not exist|unrecognized|impossible|conversion failed|nothing was written)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_ffmpeg_error(stderr: Optional[str], stdout: Optional[str] = "") -> str:
+    """Extract a concise, human-readable FFmpeg error message without stream-header noise."""
+    raw = "\n".join(part.strip() for part in (stderr or "", stdout or "") if str(part or "").strip()).strip()
+    if not raw:
+        return "FFmpeg render failed"
+    low = raw.lower()
+    if "ffmpeg timed out" in low:
+        return "Render timed out after reaching the FFmpeg time limit."
+    if (
+        "no such filter: 'ass'" in low
+        or "no such filter: 'subtitles'" in low
+        or ("filter not found" in low and ("'ass'" in low or "'subtitles'" in low))
+    ):
+        return "FFmpeg on this system is missing subtitle rendering support (libass). Update or reinstall FFmpeg and try again."
+    if "unknown encoder 'libx264'" in low or "encoder 'libx264' not found" in low:
+        return "FFmpeg on this system does not include the libx264 H.264 encoder. Install a full FFmpeg build and try again."
+    if "no space left on device" in low:
+        return "The disk is full. Free some space and try again."
+    if "permission denied" in low:
+        return "FFmpeg could not write to the output folder. Check folder permissions."
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    useful = [ln for ln in lines if not _FFMPEG_NOISE_LINE_RE.match(ln)]
+    err_lines = [ln for ln in useful if _FFMPEG_ERROR_LINE_RE.search(ln)]
+    if err_lines:
+        picked: List[str] = []
+        for ln in err_lines[-2:]:
+            if ln not in picked:
+                picked.append(ln)
+        summary = " | ".join(picked)
+    elif useful:
+        summary = useful[-1]
+    else:
+        summary = lines[-1]
+
+    if len(summary) > 220:
+        summary = summary[:217].rstrip() + "..."
+    return summary
 
 
 def _probe_has_audio(video_path: str) -> bool:
@@ -2548,12 +2607,16 @@ def _run_ffmpeg_with_progress(
     """Run an FFmpeg command with unbuffered real-time 1..99% progress, watchdog timeout, and instant cancel."""
     if progress_cb is None and cancel_ctx is None and not low_priority:
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            return subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+            )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, -1, stdout="", stderr="FFmpeg timed out")
     if len(cmd) < 2:
         try:
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+            return subprocess.run(
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
+            )
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(cmd, -1, stdout="", stderr="FFmpeg timed out")
 
@@ -3657,7 +3720,10 @@ def _export_full_video_clip(
             return None, None, "Cancelled"
     if res.returncode != 0 or not os.path.isfile(tmp_out):
         _cleanup_tmp()
-        err_tail = (res.stderr or res.stdout or "FFmpeg render failed").strip()[-350:]
+        raw = (res.stderr or res.stdout or "").strip()
+        if raw:
+            print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+        err_tail = _extract_ffmpeg_error(res.stderr, res.stdout)
         return None, None, f"Render failed: {err_tail}"
     return _finalize_tmp()
 
@@ -3956,7 +4022,7 @@ def export_studio_clip(
         if ass_filt:
             vf_parts.append("setpts=PTS-STARTPTS")
             vf_parts.append(ass_filt)
-        if (width % 2 != 0) or (height % 2 != 0):
+        if (width <= 0) or (height <= 0) or (width % 2 != 0) or (height % 2 != 0):
             vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
         hwaccel_args = _get_hwaccel_input_args()
@@ -4048,7 +4114,10 @@ def export_studio_clip(
                 return None, None, "Cancelled"
         if res.returncode != 0 or not os.path.isfile(tmp_out):
             _cleanup_ai_tmp()
-            err_tail = (res.stderr or res.stdout or "FFmpeg render failed").strip()[-350:]
+            raw = (res.stderr or res.stdout or "").strip()
+            if raw:
+                print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+            err_tail = _extract_ffmpeg_error(res.stderr, res.stdout)
             return None, None, f"Render failed: {err_tail}"
         if not _commit_rendered_export(tmp_out, out_path, ai_cache_key):
             _cleanup_ai_tmp()
@@ -4150,7 +4219,10 @@ def render_studio_preview_frame(
         ]
         res = subprocess.run(cmd, capture_output=True, timeout=15)
         if res.returncode != 0 or not res.stdout:
-            err_msg = (res.stderr or b"").decode("utf-8", errors="replace").strip()[-250:]
+            raw_err = (res.stderr or b"").decode("utf-8", errors="replace").strip()
+            if raw_err:
+                print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw_err[-1500:]}", flush=True)
+            err_msg = _extract_ffmpeg_error(raw_err)
             return None, err_msg or "Failed to render preview frame"
         return res.stdout, None
     except subprocess.TimeoutExpired:
@@ -4369,14 +4441,21 @@ def export_studio_batch(
                 cmd += v_args + ["-c:a", "aac", "-b:a", "192k", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", tmp_out]
                 return cmd
 
-            res = subprocess.run(_make_cmd(enc_args), capture_output=True, text=True, timeout=300)
+            res = subprocess.run(
+                _make_cmd(enc_args), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
+            )
             if (res.returncode != 0 or not os.path.isfile(tmp_out)) and enc_args[1] != "libx264":
                 if os.path.isfile(tmp_out):
                     os.remove(tmp_out)
-                res = subprocess.run(_make_cmd(sw_enc), capture_output=True, text=True, timeout=300)
+                res = subprocess.run(
+                    _make_cmd(sw_enc), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300
+                )
 
             if res.returncode != 0 or not os.path.isfile(tmp_out):
-                errors.append(f"{ratio}: {(res.stderr or 'render failed')[-180:]}")
+                raw = (res.stderr or res.stdout or "").strip()
+                if raw:
+                    print(f"[studio/export] FFmpeg failed (rc={res.returncode}):\n{raw[-1500:]}", flush=True)
+                errors.append(f"{ratio}: {_extract_ffmpeg_error(res.stderr, res.stdout)}")
                 continue
 
             with _get_export_file_lock(out_path):

@@ -6347,7 +6347,10 @@ function showProgressToast(label, pct = null, stage = '', allowCancel = true) {
   if (!el) return;
 
   clearTimeout(toastTimer);
-  if (txt) txt.textContent = label;
+  if (txt) {
+    txt.textContent = label;
+    txt.title = String(label || '');
+  }
   if (sub) {
     const cleanStage = String(stage || '').trim();
     if (cleanStage) {
@@ -6745,7 +6748,10 @@ function showToast(msg, durationMs = 2600, kind = 'success', force = false) {
   const cancelBtn = document.getElementById('btnEditorToastCancel');
   const track = document.getElementById('editorToastProgressTrack');
   if (!el) return;
-  if (txt) txt.textContent = msg;
+  if (txt) {
+    txt.textContent = msg;
+    txt.title = String(msg || '');
+  }
   if (sub) sub.classList.add('hidden');
   if (pctEl) pctEl.classList.add('hidden');
   if (cancelBtn) cancelBtn.classList.add('hidden');
