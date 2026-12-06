@@ -9,10 +9,12 @@ requests==2.34.2
 curl-cffi==0.15.0
 google-genai==3.0.0
 openai==3.45.0
-yt-dlp>=2026.10.26
+# The [default] extra brings the yt-dlp-ejs solver release that matches each yt-dlp release.
+# Pinning yt-dlp-ejs here breaks as soon as yt-dlp moves past it, because every yt-dlp
+# release requires one exact solver version.
 # YouTube formats need its JS challenge solved: the solver scripts plus a JS runtime.
 # Without them yt-dlp reports "No video formats found".
-yt-dlp-ejs==0.8.0
+yt-dlp[default]>=2026.10.26
 deno==2.9.8
 # YouTube subtitle listing for the transcript check; imported lazily where needed.
 youtube-transcript-api==1.2.5
