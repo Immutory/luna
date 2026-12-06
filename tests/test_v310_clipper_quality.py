@@ -499,6 +499,39 @@ class TestV310WorkflowAndFreeFastMode(unittest.TestCase):
         finally:
             luna_app.jobs.pop("_test_status_job", None)
 
+    def test_whats_new_modal_and_demo_video_contracts(self):
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        demo_path = os.path.join(root, "luna", "assets", "ui", "free-fast-demo.mp4")
+        self.assertTrue(os.path.isfile(demo_path))
+        self.assertGreater(os.path.getsize(demo_path), 10_000)
+
+        with open(os.path.join(root, "luna", "templates", "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        with open(os.path.join(root, "luna", "assets", "ui", "app.js"), encoding="utf-8") as fh:
+            js = fh.read()
+
+        for expected in (
+            'id="whatsNewModal"',
+            "New Feature: Free &amp; Fast Mode",
+            'id="whatsNewDemoVideo"',
+            "free-fast-demo.mp4",
+            "Got it",
+            "Open Settings",
+        ):
+            self.assertIn(expected, html)
+
+        wn_close_slice = html[html.index('id="whatsNewModalCloseBtn"'):html.index('id="whatsNewModalCloseBtn"') + 260]
+        self.assertNotIn("border-white", wn_close_slice)
+        self.assertNotIn("bg-white", wn_close_slice)
+
+        for token in (
+            "luna_whats_new_v310",
+            "maybeShowWhatsNewModal",
+            "closeWhatsNewModal",
+            "openSettingsFromWhatsNew",
+        ):
+            self.assertIn(token, js)
+
 
 if __name__ == "__main__":
     unittest.main()

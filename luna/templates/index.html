@@ -3098,6 +3098,42 @@
     </div>
   </div>
 
+  <!-- One-time Feature Announcement Modal (v3.1.0 Free & Fast Mode) -->
+  <div id="whatsNewModal"
+    class="hidden fixed inset-0 z-[116] flex items-center justify-center p-4 bg-black/80 transition-all duration-150"
+    onclick="if(event.target === this) closeWhatsNewModal()">
+    <div id="whatsNewModalBox"
+      class="bg-[#171717] border border-white/[0.08] rounded-2xl p-5 sm:p-6 max-w-lg w-full shadow-[0_25px_70px_rgba(0,0,0,0.95)] transform transition-all duration-150 scale-95 opacity-0">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="whatsNewModalHeading" class="text-sm font-semibold text-white">New Feature: Free &amp; Fast Mode</h3>
+          <p id="whatsNewModalDesc" class="text-xs text-zinc-400 mt-1.5 leading-relaxed">
+            Clip YouTube videos with zero API keys. Turn on Free &amp; Fast Mode in Settings to enable local highlight scoring, YouTube captions, and Fast Partial downloads in one click.
+          </p>
+        </div>
+        <button type="button" id="whatsNewModalCloseBtn" onclick="closeWhatsNewModal()" aria-label="Close announcement"
+          class="text-zinc-500 hover:text-white transition p-1 -mr-1 -mt-1 rounded-lg cursor-pointer shrink-0">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="mt-4 rounded-xl overflow-hidden border border-white/[0.08] bg-black">
+        <video id="whatsNewDemoVideo" class="w-full max-h-[52vh] object-contain block" muted loop playsinline preload="none">
+          <source src="/assets/ui/free-fast-demo.mp4?v={{ASSET_VERSION}}" type="video/mp4" />
+        </video>
+      </div>
+      <div class="flex items-center justify-end gap-2 mt-5 pt-3 border-t border-white/[0.06]">
+        <button type="button" id="whatsNewDismissBtn" onclick="closeWhatsNewModal()"
+          class="pill-btn pill-btn-charcoal font-medium cursor-pointer">
+          Got it
+        </button>
+        <button type="button" id="whatsNewOpenSettingsBtn" onclick="openSettingsFromWhatsNew()"
+          class="pill-btn pill-btn-primary font-medium cursor-pointer">
+          Open Settings
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Media Vault card "more" dropdown (matches Settings dropdown styling & gliding highlight) -->
   <div id="vaultCardMenu" class="vault-card-menu" role="menu" aria-hidden="true" data-open="false">
     <span class="gliding-menu-indicator" aria-hidden="true"></span>

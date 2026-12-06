@@ -7473,7 +7473,7 @@ html[data-theme="light"] #deleteModalConfirmBtn:hover {
 
 html[data-theme="light"] :is(
   #aiOptionsPanel, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) {
   background-color: rgba(0, 0, 0, 0.35) !important;
 }
@@ -7497,7 +7497,7 @@ html[data-theme="light"] .ai-switch-btn:not(.is-on) .ai-switch-knob {
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) :is(.bg-\[\#0d0d0d\], .bg-\[\#111111\], .bg-\[\#121212\], .bg-\[\#141414\], .bg-\[\#161616\], .bg-\[\#171717\], .bg-\[\#181818\], .bg-\[\#1a1a1a\], .bg-\[\#1c1c1c\], .bg-\[\#1f1f1f\], .bg-\[\#202020\], .bg-zinc-900, .bg-zinc-950) {
   background-color: #ffffff !important;
 }
@@ -7505,7 +7505,7 @@ html[data-theme="light"] :is(
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) :is(.bg-white\/\[0\.02\], .bg-white\/\[0\.03\], .bg-white\/\[0\.04\], .bg-white\/5, .bg-white\/\[0\.06\], .bg-white\/\[0\.08\], .bg-white\/10, .bg-white\/\[0\.12\], .bg-black\/30, .bg-black\/35, .bg-black\/40, .bg-\[\#202020\]\/60, .bg-zinc-800) {
   background-color: #f4f4f4 !important;
 }
@@ -7513,7 +7513,7 @@ html[data-theme="light"] :is(
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) :is(.border-white\/\[0\.04\], .border-white\/\[0\.05\], .border-white\/\[0\.06\], .border-white\/\[0\.07\], .border-white\/\[0\.08\], .border-white\/\[0\.09\], .border-white\/\[0\.10\], .border-white\/10, .border-white\/\[0\.12\], .border-white\/\[0\.14\], .border-white\/15, .border-white\/20, .border-zinc-800, .border-zinc-700) {
   border-color: rgba(0, 0, 0, 0.14) !important;
 }
@@ -7521,7 +7521,7 @@ html[data-theme="light"] :is(
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) :is(.text-white, .text-zinc-100, .text-zinc-200) {
   color: #171717 !important;
 }
@@ -7529,7 +7529,7 @@ html[data-theme="light"] :is(
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) .text-zinc-300 {
   color: #404040 !important;
 }
@@ -7537,7 +7537,7 @@ html[data-theme="light"] :is(
 html[data-theme="light"] :is(
   #section-studio, #section-vault, #section-guide, #section-settings,
   #aiOptionsPanel, #aiOptionsModal, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
 ) :is(.text-zinc-400, .text-zinc-500, .text-zinc-600, .text-zinc-700) {
   color: #525252 !important;
 }
