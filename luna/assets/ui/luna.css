@@ -632,25 +632,48 @@ body {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
-/* Solid pill buttons for modals */
+/* Unified compact solid pill buttons (dark & light mode consistent, zero glow borders) */
+.pill-btn:not(.hidden) {
+  display: inline-flex;
+}
 .pill-btn {
+  align-items: center;
+  justify-content: center;
+  height: 30px !important;
+  padding: 0 14px !important;
+  font-size: 12px !important;
+  line-height: 1;
   border-radius: 9999px !important;
-  transition: all 180ms ease;
+  border: none !important;
+  box-shadow: none !important;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+.pill-btn-primary {
+  background-color: #ededed !important;
+  color: #0a0a0a !important;
+}
+.pill-btn-primary:hover:not(:disabled) {
+  background-color: #ffffff !important;
+  color: #0a0a0a !important;
 }
 .pill-btn-charcoal {
   background-color: #242424 !important;
   color: #e5e5e5 !important;
 }
-.pill-btn-charcoal:hover {
+.pill-btn-charcoal:hover:not(:disabled) {
   background-color: #303030 !important;
   color: #ffffff !important;
 }
-.pill-btn-danger {
+.pill-btn-danger,
+#confirmModalProceedBtn.is-danger {
   background-color: #dc2626 !important;
   color: #ffffff !important;
 }
-.pill-btn-danger:hover {
+.pill-btn-danger:hover:not(:disabled),
+#confirmModalProceedBtn.is-danger:hover:not(:disabled) {
   background-color: #ef4444 !important;
+  color: #ffffff !important;
 }
 
 /* Floating pill navigation styles. */
@@ -785,11 +808,6 @@ html[data-init-clipper="1"] #drawer-ai-clip {
 .ai-switch-btn.is-on .ai-switch-knob {
   background: #ffffff;
   transform: translateX(18px);
-}
-
-#confirmModalProceedBtn.is-danger {
-  color: #f87171 !important;
-  border-color: rgba(248, 113, 113, 0.35) !important;
 }
 
 /* Strip ugly native OS up/down spinner buttons on dark numeric inputs */
@@ -4361,33 +4379,33 @@ button:not(:disabled),
 
 .luna-toast-action-btn {
   appearance: none;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  height: 24px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  background: #242424;
+  border: none;
+  color: #e5e5e5;
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .luna-toast-action-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
+  background: #303030;
+  color: #ffffff;
 }
 
 .luna-toast-action-btn.is-primary {
-  background: #fafafa;
-  border-color: #fafafa;
+  background: #ededed;
+  border: none;
   color: #0a0a0a;
   font-weight: 600;
 }
 
 .luna-toast-action-btn.is-primary:hover:not(:disabled) {
-  background: rgba(250, 250, 250, 0.9);
-  border-color: rgba(250, 250, 250, 0.9);
+  background: #ffffff;
 }
 
 .luna-toast-action-btn:disabled {
@@ -7389,13 +7407,13 @@ html[data-theme="light"] .luna-toast-close:hover {
 }
 
 html[data-theme="light"] .luna-toast-action-btn {
-  background: #f4f4f4;
-  border-color: rgba(0, 0, 0, 0.16);
+  background: #ededed;
+  border-color: transparent;
   color: #171717;
 }
 
 html[data-theme="light"] .luna-toast-action-btn:hover:not(:disabled) {
-  background: #e5e5e5;
+  background: #e0e0e0;
 }
 
 html[data-theme="light"] .luna-toast-action-btn.is-primary {
@@ -7413,13 +7431,28 @@ html[data-theme="light"] .update-notes-heading {
   color: #171717;
 }
 
+html[data-theme="light"] .pill-btn-primary {
+  background-color: #171717 !important;
+  color: #ffffff !important;
+}
+
+html[data-theme="light"] .pill-btn-primary:hover:not(:disabled) {
+  background-color: #2b2b2b !important;
+  color: #ffffff !important;
+}
+
+html[data-theme="light"] .pill-btn-primary * {
+  color: #ffffff !important;
+}
+
 html[data-theme="light"] .pill-btn-charcoal {
   background-color: #ededed !important;
   color: #171717 !important;
 }
 
-html[data-theme="light"] .pill-btn-charcoal:hover {
+html[data-theme="light"] .pill-btn-charcoal:hover:not(:disabled) {
   background-color: #e0e0e0 !important;
+  color: #171717 !important;
 }
 
 html[data-theme="light"] #confirmModalProceedBtn.is-danger,
@@ -7602,6 +7635,7 @@ html[data-theme="light"] :is(
 /* Re-affirm primary white CTAs & dark media thumbnail badges after scoped text override */
 html[data-theme="light"] button.bg-white,
 html[data-theme="light"] a.bg-white,
+html[data-theme="light"] .pill-btn-primary,
 html[data-theme="light"] #btnStartAction,
 html[data-theme="light"] #btnCheckUpdates,
 html[data-theme="light"] #btnConfirmUpdateNow {
@@ -7611,6 +7645,7 @@ html[data-theme="light"] #btnConfirmUpdateNow {
 
 html[data-theme="light"] button.bg-white *,
 html[data-theme="light"] a.bg-white *,
+html[data-theme="light"] .pill-btn-primary *,
 html[data-theme="light"] #btnStartAction *,
 html[data-theme="light"] #btnCheckUpdates *,
 html[data-theme="light"] #btnConfirmUpdateNow *,

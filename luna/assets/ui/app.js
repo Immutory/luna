@@ -26,6 +26,7 @@ var selectedClipCount = 5;
 var selectedFaceDetect = false;
 var selectedFramingMode = 'auto';
 var preferredFramingState = null;
+var freeFastModeEnabled = false;
 var aiFastMode = true;
 var aiBurnCaptions = false;
 var aiCompileMode = false;
@@ -1093,7 +1094,10 @@ function restoreHeroTabState(tabKey) {
     }
     const act = st.jobAction || st.jobData?.action || resolveCurrentAction();
     const qual = st.jobQuality || st.jobData?.quality || selectedQuality || '1080';
-    initTaskRows(act, qual);
+    initTaskRows(act, qual, {
+      usePartial: typeof st.jobData?.use_partial_flow === 'boolean' ? st.jobData.use_partial_flow : aiFastMode,
+      analysisMode: st.jobData?.analysis_mode || getEffectiveAnalysisMode()
+    });
     highestJobProgress = Number(st.highestProgress || 0);
     if (st.jobStatus === 'completed' && st.jobData) {
       updateProgressUI('done', st.jobData);
@@ -2581,11 +2585,21 @@ function saveAiOptionsModal() {
   const focusEl = document.getElementById('aiFocusPromptInput');
   aiFocusPromptText = (focusEl?.value || '').trim();
   if (focusEl) focusEl.value = aiFocusPromptText;
+  const prevFastMode = aiOptionsDraft ? aiOptionsDraft.fastMode : aiFastMode;
   aiOptionsDraft = null;
   aiOptionsPanelOpen = false;
   if (panel) panel.classList.add('hidden');
   if (btn) btn.setAttribute('aria-expanded', 'false');
   updateAiOptionsButtonsUI();
+  if (!freeFastModeEnabled && prevFastMode !== aiFastMode) {
+    fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fast_partial_default: Boolean(aiFastMode) }),
+    }).then(() => {
+      if (savedSettingsSnapshot) savedSettingsSnapshot.fast_partial_default = Boolean(aiFastMode);
+    }).catch(() => {});
+  }
 }
 
 function toggleAiOptionsPanel(e) {
@@ -2668,8 +2682,39 @@ function updateAiOptionsButtonsUI() {
   }
 }
 
-function toggleAiFlag(flagName) {
-  if (flagName === 'fastMode') aiFastMode = !aiFastMode;
+async function toggleAiFlag(flagName) {
+  if (flagName === 'fastMode') {
+    if (aiFastMode && freeFastModeEnabled) {
+      const proceed = await showConfirmModal(
+        'Turn off Free & Fast Mode?',
+        'Turning off Fast Partial will disable Free & Fast Mode. Continue?',
+        'Continue'
+      );
+      if (!proceed) return;
+      aiFastMode = false;
+      freeFastModeEnabled = false;
+      if (aiOptionsDraft) aiOptionsDraft.fastMode = false;
+      if (typeof syncFreeFastModeUI === 'function') syncFreeFastModeUI();
+      updateAiOptionsButtonsUI();
+      try {
+        await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ free_fast_mode: false, fast_partial_default: false }),
+        });
+        if (savedSettingsSnapshot) {
+          savedSettingsSnapshot.free_fast_mode = false;
+          savedSettingsSnapshot.fast_partial_default = false;
+        }
+        if (typeof syncSettingsDirtyState === 'function') syncSettingsDirtyState();
+        showToast('Free & Fast Mode turned off');
+      } catch (e) {
+        console.warn('[FreeFastMode] Could not persist toggle off:', e);
+      }
+      return;
+    }
+    aiFastMode = !aiFastMode;
+  }
   updateAiOptionsButtonsUI();
 }
 
@@ -2789,55 +2834,100 @@ if (document.documentElement.getAttribute('data-init-clipper') === '1') {
 }
 setLang('id');
 
-// Task configurations and step rows per workflow action
-const TASK_CONFIGS = {
-  type_yt_ai_clip: [
+function getEffectiveAnalysisMode() {
+  if (typeof freeFastModeEnabled !== 'undefined' && freeFastModeEnabled) return 'local';
+  const raw = String(
+    (typeof savedSettingsSnapshot !== 'undefined' && savedSettingsSnapshot?.llm_provider)
+    || document.getElementById('selectLlmProvider')?.value
+    || ''
+  ).trim().toLowerCase();
+  return raw || 'auto';
+}
+
+function buildAiClipTaskSteps(usePartial, qualityBadge, analysisMode) {
+  const isLocal = String(analysisMode || '').toLowerCase() === 'local';
+  const analysisBadge = isLocal
+    ? 'Local Engine'
+    : (analysisMode === 'gemini' ? 'Gemini AI' : (analysisMode === 'openai' ? 'OpenAI' : 'AI Scoring'));
+  const analysisDetails = isLocal
+    ? [
+        { label: 'Offline heatmap, reaction, hook & audio scoring', meta: 'No API Key' },
+        { label: 'Topic boundary & deduplication pass', meta: 'Fast Local' }
+      ]
+    : [
+        { label: 'Hook, emotion, payoff & standalone scoring', meta: 'Top Moments' },
+        { label: 'Editorial ranking & boundary polish', meta: 'Multi-Stage' }
+      ];
+  const transcriptStep = {
+    key: 'transcript',
+    label: 'Transcript',
+    amount: 'Captions',
+    details: [
+      { label: 'Checking YouTube captions & timestamps', meta: 'Captions First' },
+      { label: 'Speech-to-text fallback when unavailable', meta: 'Auto STT' }
+    ]
+  };
+  const analysisStep = {
+    key: 'virality',
+    label: 'Moment Analysis',
+    amount: analysisBadge,
+    details: analysisDetails
+  };
+  const renderStep = {
+    key: 'render',
+    label: 'Render Vertical Clips',
+    amount: 'H.264',
+    details: [
+      { label: 'Hardware encoder when available', meta: 'AMF, MF or x264' },
+      { label: 'Multi-clip MP4 encoding', meta: 'H.264 MP4' }
+    ]
+  };
+
+  if (usePartial) {
+    return [
+      {
+        key: 'ingest',
+        label: 'Video Info',
+        amount: 'Metadata',
+        details: [
+          { label: 'Reading YouTube metadata & chapters', meta: 'Fast Probe' },
+          { label: 'Extracting Most Replayed heatmap cues', meta: 'Signal Scan' }
+        ]
+      },
+      transcriptStep,
+      analysisStep,
+      {
+        key: 'sections',
+        label: 'Download Clip Sections',
+        amount: qualityBadge || '1080p',
+        details: [
+          { label: 'Fetching only selected highlight time ranges', meta: 'Fast Partial' },
+          { label: 'Direct stream muxing before crop', meta: 'Fast Fetch' }
+        ]
+      },
+      renderStep
+    ];
+  }
+
+  return [
     {
       key: 'ingest',
-      label: 'Ingest Video',
-      amount: 'Source Video',
+      label: 'Download Video',
+      amount: qualityBadge || '1080p',
       details: [
-        { label: 'Video and audio streams', meta: 'Chosen quality' },
-        { label: 'Demux audio and video streams', meta: 'Direct Stream' }
+        { label: 'Full source video and audio streams', meta: 'Chosen quality' },
+        { label: 'Lossless merge into source stream', meta: 'Direct Stream' }
       ]
     },
-    {
-      key: 'check_sub',
-      label: 'Checking transcript',
-      amount: 'YouTube API',
-      details: [
-        { label: 'Searching for auto-captions and official subtitles', meta: 'Auto API' },
-        { label: 'Reading subtitle timestamps', meta: 'Per segment' }
-      ]
-    },
-    {
-      key: 'whisper',
-      label: 'Audio transcription',
-      amount: 'Cloud API',
-      details: [
-        { label: 'Speech-to-text fallback', meta: 'When no subtitles' },
-        { label: 'Groq, Gemini, ElevenLabs or local Faster-Whisper', meta: 'Many languages' }
-      ]
-    },
-    {
-      key: 'virality',
-      label: 'Viral Potential & Hook Analysis',
-      amount: 'Hook Scoring',
-      details: [
-        { label: 'Viral potential and retention score', meta: 'Top Hooks' },
-        { label: 'Vertical framing and hook detection', meta: '9:16' }
-      ]
-    },
-    {
-      key: 'render',
-      label: 'Render Vertical Clips',
-      amount: 'H.264',
-      details: [
-        { label: 'Hardware encoder when available', meta: 'AMF, MF or x264' },
-        { label: 'Multi-clip MP4 encoding', meta: 'H.264 MP4' }
-      ]
-    }
-  ],
+    transcriptStep,
+    analysisStep,
+    renderStep
+  ];
+}
+
+// Task configurations and step rows per workflow action
+const TASK_CONFIGS = {
+  type_yt_ai_clip: buildAiClipTaskSteps(true, '1080p FHD', 'auto'),
 
   type_yt_video: [
     {
@@ -2971,46 +3061,31 @@ TASK_CONFIGS.type_tt_mp3 = buildSocialMp3TaskSteps('TikTok');
 
 let currentActionType = 'type_yt_video';
 let activeTaskQuality = '1080';
+let activeTaskUsePartial = true;
+let activeTaskAnalysisMode = 'auto';
 let currentTaskRows = [];
 let highestJobProgress = 0;
 
-function isDownloadProgressRow(key, stage) {
-  if (key === 'download' || key === 'ingest' || key === 'extract') return true;
+function isDownloadProgressRow(key, stage, progressData) {
+  if (key === 'download' || key === 'extract') return true;
+  if (key === 'ingest') {
+    if (activeTaskUsePartial && !(progressData && progressData.download_speed)) {
+      return false;
+    }
+    return true;
+  }
   if (key === 'trim') return !stage || stage === 'queued' || stage === 'downloading';
   return false;
 }
 
-function initTaskRows(action, qualityOverride) {
-  currentActionType = action || 'type_yt_video';
-  activeTaskQuality = String(qualityOverride || selectedQuality || '1080').trim() || '1080';
-  const qualityBadge = QUALITY_LABELS[activeTaskQuality] || `${activeTaskQuality}p`;
-  highestJobProgress = 0;
-  const template = TASK_CONFIGS[currentActionType] || TASK_CONFIGS.type_yt_video;
-  currentTaskRows = template.map((t, idx) => {
-    let label = t.label;
-    let amount = t.amount;
-    if (currentActionType === 'type_yt_video' && t.key === 'download') {
-      label = `Downloading Video ${activeTaskQuality}p`;
-      amount = qualityBadge;
-    } else if ((currentActionType === 'type_yt_ai_clip' || currentActionType === 'ai_clip') && t.key === 'ingest') {
-      amount = qualityBadge;
-    }
-    return {
-      key: t.key,
-      label,
-      amount,
-      status: idx === 0 ? 'running' : 'pending',
-      step: idx + 1,
-      details: t.details || []
-    };
-  });
-
+function renderTaskRowsDom() {
   const container = document.getElementById('taskRowsContainer');
   if (!container) return;
 
   container.innerHTML = currentTaskRows.map((row, idx) => {
     const badgeHtml = getBadgeHtml(row.status, row.step);
     const pillHtml = getPillHtml(row.status);
+    const showDlInit = isDownloadProgressRow(row.key);
 
     const detailsHtml = (row.details || []).map(d => `
       <div class="flex items-center justify-between text-[11.5px]">
@@ -3061,8 +3136,8 @@ function initTaskRows(action, qualityOverride) {
         <div id="task-progress-box-${row.key}" class="px-3.5 pb-2.5 pt-0.5 ${row.status === 'running' ? '' : 'hidden'}">
           <div class="flex items-center justify-between text-[11px] mb-1.5 font-mono">
             <div class="flex items-center gap-2 min-w-0">
-              <span id="task-progress-pct-${row.key}" class="text-emerald-400 font-semibold tabular-nums text-[11.5px] ${isDownloadProgressRow(row.key) ? '' : 'hidden'}">0%</span>
-              <span id="task-progress-stage-${row.key}" class="text-zinc-300 text-[11px] font-sans truncate ${isDownloadProgressRow(row.key) ? 'hidden' : ''}">Preparing...</span>
+              <span id="task-progress-pct-${row.key}" class="text-emerald-400 font-semibold tabular-nums text-[11.5px] ${showDlInit ? '' : 'hidden'}">0%</span>
+              <span id="task-progress-stage-${row.key}" class="text-zinc-300 text-[11px] font-sans truncate ${showDlInit ? 'hidden' : ''}">Preparing...</span>
             </div>
             <div class="flex items-center gap-2.5 text-zinc-400 tabular-nums text-[11px] shrink-0">
               <span id="task-progress-meta-${row.key}">Connecting to stream...</span>
@@ -3071,12 +3146,12 @@ function initTaskRows(action, qualityOverride) {
                   <circle cx="12" cy="12" r="10"></circle>
                   <polyline points="12 6 12 12 16 14"></polyline>
                 </svg>
-                <span id="task-stopwatch-val-${row.key}">00:00</span>
+                <span id="task-stopwatch-val-${row.key}">${taskStartTimestamps[row.key] ? formatStopwatch(Date.now() - taskStartTimestamps[row.key]) : '00:00'}</span>
               </span>
             </div>
           </div>
           <div class="w-full h-1.5 bg-white/[0.07] rounded-full overflow-hidden p-[1px] relative">
-            <div id="task-progress-fill-${row.key}" class="h-full bg-emerald-400 rounded-full transition-all duration-300 ${isDownloadProgressRow(row.key) ? '' : 'task-indeterminate-bar'}" style="width: ${isDownloadProgressRow(row.key) ? '0%' : '35%'};"></div>
+            <div id="task-progress-fill-${row.key}" class="h-full bg-emerald-400 rounded-full transition-all duration-300 ${showDlInit ? '' : 'task-indeterminate-bar'}" style="width: ${showDlInit ? '0%' : '35%'};"></div>
           </div>
         </div>
 
@@ -3097,6 +3172,84 @@ function initTaskRows(action, qualityOverride) {
       </div>
     `;
   }).join('');
+}
+
+function initTaskRows(action, qualityOverride, opts) {
+  currentActionType = action || 'type_yt_video';
+  activeTaskQuality = String(qualityOverride || selectedQuality || '1080').trim() || '1080';
+  const qualityBadge = QUALITY_LABELS[activeTaskQuality] || `${activeTaskQuality}p`;
+  highestJobProgress = 0;
+
+  const isAi = currentActionType === 'type_yt_ai_clip' || currentActionType === 'ai_clip';
+  const optObj = opts || {};
+  activeTaskUsePartial = isAi
+    ? (typeof optObj.usePartial === 'boolean' ? optObj.usePartial : Boolean(aiFastMode))
+    : false;
+  activeTaskAnalysisMode = isAi
+    ? (optObj.analysisMode || getEffectiveAnalysisMode())
+    : 'auto';
+
+  const template = isAi
+    ? buildAiClipTaskSteps(activeTaskUsePartial, qualityBadge, activeTaskAnalysisMode)
+    : (TASK_CONFIGS[currentActionType] || TASK_CONFIGS.type_yt_video);
+
+  currentTaskRows = template.map((t, idx) => {
+    let label = t.label;
+    let amount = t.amount;
+    if (currentActionType === 'type_yt_video' && t.key === 'download') {
+      label = `Downloading Video ${activeTaskQuality}p`;
+      amount = qualityBadge;
+    } else if (isAi && t.key === 'render' && selectedRatio === '16:9') {
+      label = 'Render Clips';
+    }
+    return {
+      key: t.key,
+      label,
+      amount,
+      status: idx === 0 ? 'running' : 'pending',
+      step: idx + 1,
+      details: t.details || []
+    };
+  });
+
+  renderTaskRowsDom();
+}
+
+function syncAiTaskLayout(pData) {
+  if (currentActionType !== 'type_yt_ai_clip' && currentActionType !== 'ai_clip') return;
+  const stage = (pData && pData.stage) || '';
+  const hasPartialHint = typeof pData?.use_partial_flow === 'boolean';
+  let desiredPartial = activeTaskUsePartial;
+  if (stage === 'fetching_sections') {
+    desiredPartial = true;
+  } else if (hasPartialHint) {
+    desiredPartial = Boolean(pData.use_partial_flow);
+  }
+  const desiredAnalysis = pData?.analysis_mode || activeTaskAnalysisMode;
+  const hasSectionsRow = currentTaskRows.some(r => r.key === 'sections');
+
+  if (desiredPartial !== hasSectionsRow || desiredAnalysis !== activeTaskAnalysisMode) {
+    const prevByKey = {};
+    currentTaskRows.forEach(r => { prevByKey[r.key] = r.status; });
+    if (hasSectionsRow && !desiredPartial && stage === 'downloading') {
+      delete taskDurations.ingest;
+      taskStartTimestamps.ingest = Date.now();
+      highestJobProgress = 0;
+    }
+    activeTaskUsePartial = desiredPartial;
+    activeTaskAnalysisMode = desiredAnalysis;
+    const qualityBadge = QUALITY_LABELS[activeTaskQuality] || `${activeTaskQuality}p`;
+    const template = buildAiClipTaskSteps(activeTaskUsePartial, qualityBadge, activeTaskAnalysisMode);
+    currentTaskRows = template.map((t, idx) => ({
+      key: t.key,
+      label: (t.key === 'render' && selectedRatio === '16:9') ? 'Render Clips' : t.label,
+      amount: taskDurations[t.key] || t.amount,
+      status: prevByKey[t.key] || 'pending',
+      step: idx + 1,
+      details: t.details || []
+    }));
+    renderTaskRowsDom();
+  }
 }
 
 function toggleTaskRowAccordion(key) {
@@ -3204,6 +3357,13 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
         } else {
           amountEl.innerText = 'Waiting';
         }
+      } else if (row.key === 'transcript') {
+        const txSrc = (progressData && progressData.transcript_source) || '';
+        if (newStatus === 'done') {
+          amountEl.innerText = txSrc || (currentStage === 'transcript_found' ? 'YouTube Captions' : 'Ready');
+        } else if (newStatus === 'running') {
+          amountEl.innerText = currentStage === 'checking_transcript' ? 'Checking...' : 'Transcribing...';
+        }
       } else if (row.key === 'check_sub') {
         if (newStatus === 'done') {
           amountEl.innerText = currentStage === 'transcript_found' ? 'Found' : 'Checked';
@@ -3225,8 +3385,8 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
     if (progressBoxEl) {
       if (newStatus === 'running') {
         progressBoxEl.classList.remove('hidden');
-        const isDownload = isDownloadProgressRow(row.key, currentStage);
-        const isRenderDeterminate = !isDownload && row.key === 'render' && typeof computedProgressPct === 'number' && computedProgressPct > 0;
+        const isDownload = isDownloadProgressRow(row.key, currentStage, progressData);
+        const isStepDeterminate = !isDownload && (row.key === 'render' || row.key === 'sections') && typeof computedProgressPct === 'number' && computedProgressPct >= 0;
 
         if (isDownload) {
           if (progressPctEl) progressPctEl.classList.remove('hidden');
@@ -3248,7 +3408,7 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
           if (progressFillEl) {
             progressFillEl.style.width = `${Math.min(100, Math.max(0, pctVal))}%`;
           }
-        } else if (isRenderDeterminate) {
+        } else if (isStepDeterminate) {
           const pctVal = Math.min(100, Math.max(0, computedProgressPct));
           if (progressPctEl) {
             progressPctEl.innerText = `${Math.round(pctVal)}%`;
@@ -3256,19 +3416,30 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
           }
           if (progressStageEl) {
             progressStageEl.classList.remove('hidden');
-            progressStageEl.innerText = (progressData && progressData.stage_detail) || 'Processing...';
+            const baseDetail = (progressData && progressData.stage_detail) || 'Processing...';
+            progressStageEl.innerText = (progressData && progressData._stallHint)
+              ? `${baseDetail} (taking longer than usual; you can Cancel anytime)`
+              : baseDetail;
           }
           if (progressMetaEl) progressMetaEl.classList.add('hidden');
           if (progressFillEl) {
-            progressFillEl.classList.remove('task-indeterminate-bar');
-            progressFillEl.style.width = `${pctVal}%`;
+            if (pctVal <= 0) {
+              progressFillEl.classList.add('task-indeterminate-bar');
+              progressFillEl.style.width = '35%';
+            } else {
+              progressFillEl.classList.remove('task-indeterminate-bar');
+              progressFillEl.style.width = `${pctVal}%`;
+            }
           }
         } else {
           // Indeterminate: No misleading percentage number! Clean active beam & description
           if (progressPctEl) progressPctEl.classList.add('hidden');
           if (progressStageEl) {
             progressStageEl.classList.remove('hidden');
-            progressStageEl.innerText = (progressData && progressData.stage_detail) || 'Processing...';
+            const baseDetail = (progressData && progressData.stage_detail) || 'Processing...';
+            progressStageEl.innerText = (progressData && progressData._stallHint)
+              ? `${baseDetail} (taking longer than usual; you can Cancel anytime)`
+              : baseDetail;
           }
           if (progressMetaEl) progressMetaEl.classList.add('hidden');
           if (progressFillEl) {
@@ -3489,6 +3660,11 @@ async function checkAiClipApiKeysBeforeGenerate() {
     const res = await fetch('/api/settings', { cache: 'no-store' });
     if (!res.ok) return { ok: true };
     const cfg = await res.json();
+    if (cfg.free_fast_mode) {
+      freeFastModeEnabled = true;
+      aiFastMode = true;
+      return { ok: true };
+    }
     const rawLlm = (cfg.llm_provider || '').trim().toLowerCase();
     if (rawLlm === 'local') return { ok: true };
     const activeLlm = rawLlm || (cfg.has_openai_api_key ? 'openai' : 'gemini');
@@ -4080,6 +4256,23 @@ async function executeActualProcess(workspaceName, workspaceMode = 'new') {
         if (chkRes.ok) {
           const chkData = await chkRes.json();
           if (chkData.has_transcript === false) {
+            const activeTxProvider = String(
+              savedSettingsSnapshot?.transcribe_provider
+              || document.getElementById('selectTranscribeProvider')?.value
+              || ''
+            ).trim().toLowerCase();
+            if (freeFastModeEnabled || activeTxProvider === 'youtube') {
+              showNoticeModal(
+                'No YouTube captions available',
+                freeFastModeEnabled
+                  ? 'This video has no YouTube captions. Turn off Free & Fast Mode or switch Transcription provider in Settings to transcribe audio.'
+                  : 'This video has no YouTube captions. Switch Transcription provider in Settings to Auto, Local Whisper, or a cloud speech-to-text provider.'
+              );
+              mainActionBtn.disabled = false;
+              mainActionBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+              setMainActionLabel(origBtnText);
+              return;
+            }
             const proceed = await showConfirmModal(
               'No built-in transcript available',
               'This YouTube video has no official transcript. AI audio transcription will take longer. Continue?'
@@ -4336,14 +4529,69 @@ function startPolling(jobId, tabKey, preserveProgress = false) {
   }
   st.highestProgress = initialProgress;
 
-  const intervalId = setInterval(async () => {
+  let pollInFlight = false;
+  let consecutivePollErrors = 0;
+  let lastProgressSig = '';
+  let lastActivityAt = Date.now();
+  let intervalId = null;
+
+  function handlePollFailure() {
+    consecutivePollErrors += 1;
+    if (consecutivePollErrors >= 5 && currentMainTab === resolvedTab && stageSubTitle) {
+      stageSubTitle.innerText = 'Connection to local Luna server interrupted, retrying...';
+    }
+    if (consecutivePollErrors >= 20) {
+      if (intervalId) clearInterval(intervalId);
+      if (st.pollInterval === intervalId) st.pollInterval = null;
+      clearSavedJobStorage(resolvedTab);
+      st.jobId = null;
+      st.jobStatus = 'failed';
+      st.cancelVisible = true;
+      st.cancelLabel = 'Close';
+      syncTabActivityDots();
+      if (currentMainTab === resolvedTab) {
+        pollInterval = null;
+        if (taskElapsedTimer) {
+          clearInterval(taskElapsedTimer);
+          taskElapsedTimer = null;
+        }
+        activeJobId = null;
+        currentTaskRows.forEach(r => {
+          if (r.status === 'running') {
+            r.status = 'failed';
+            const b = document.getElementById(`task-badge-${r.key}`);
+            const p = document.getElementById(`task-pill-${r.key}`);
+            const pBox = document.getElementById(`task-progress-box-${r.key}`);
+            if (b) b.innerHTML = getBadgeHtml('failed', r.step);
+            if (p) p.innerHTML = getPillHtml('failed');
+            if (pBox) pBox.classList.add('hidden');
+          }
+        });
+        mainActionBtn.disabled = false;
+        mainActionBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+        setCancelButtonVisible(true, 'Close');
+        showNoticeModal('Connection lost', 'Could not reach the local Luna server. Check if Luna is still running and try again.');
+      }
+    }
+  }
+
+  intervalId = setInterval(async () => {
     // Ignore late responses from a job that is no longer this tab's active job.
     if (jobId !== st.jobId) {
       clearInterval(intervalId);
       return;
     }
+    if (pollInFlight) return;
+    pollInFlight = true;
     try {
-      const res = await fetch(`/api/status/${jobId}`);
+      let res;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      try {
+        res = await fetch(`/api/status/${jobId}`, { signal: controller.signal });
+      } finally {
+        clearTimeout(timeoutId);
+      }
       // Jobs live in server memory, so a restart loses them and they will never report again.
       if (res.status === 404) {
         clearSavedJobStorage(resolvedTab);
@@ -4368,13 +4616,30 @@ function startPolling(jobId, tabKey, preserveProgress = false) {
         showToast('This job was lost because the server restarted. Please start it again.', true);
         return;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        handlePollFailure();
+        return;
+      }
       const data = await res.json();
+      consecutivePollErrors = 0;
 
       // Re-check after the await: this tab's active job may have changed while in flight.
       if (jobId !== st.jobId) {
         clearInterval(intervalId);
         return;
+      }
+
+      const sig = `${data.stage}|${data.step_progress}|${data.progress}|${data.stage_detail}|${data.download_speed}`;
+      if (sig !== lastProgressSig) {
+        lastProgressSig = sig;
+        lastActivityAt = Date.now();
+      }
+      const idleSec = typeof data.idle_sec === 'number'
+        ? data.idle_sec
+        : Math.floor((Date.now() - lastActivityAt) / 1000);
+      const stallThreshold = (data.stage === 'rendering' || data.stage === 'fetching_sections') ? 180 : 90;
+      if (data.status === 'processing' && idleSec >= stallThreshold) {
+        data._stallHint = true;
       }
 
       st.jobData = data;
@@ -4510,7 +4775,10 @@ function startPolling(jobId, tabKey, preserveProgress = false) {
         }
       }
     } catch (e) {
+      handlePollFailure();
       console.log(e);
+    } finally {
+      pollInFlight = false;
     }
   }, 850);
   st.pollInterval = intervalId;
@@ -4519,11 +4787,31 @@ function startPolling(jobId, tabKey, preserveProgress = false) {
   }
 }
 
+function setTaskStatusMap(statusMap, progressData, computedProgressPct) {
+  const arr = currentTaskRows.map(row => statusMap[row.key] || 'pending');
+  setTaskStatuses(arr, progressData, computedProgressPct);
+}
+
+function resolveAiStepProgressPct(stage, pData) {
+  if (typeof pData?.step_progress === 'number' && Number.isFinite(pData.step_progress)) {
+    return Math.min(100, Math.max(0, pData.step_progress));
+  }
+  const raw = (typeof pData?.progress === 'number') ? pData.progress : 0;
+  if (stage === 'fetching_sections') {
+    return Math.min(100, Math.max(0, ((raw - 66) / 6) * 100));
+  }
+  if (stage === 'clipping' || stage === 'rendering') {
+    return Math.min(100, Math.max(0, ((raw - 72) / 23) * 100));
+  }
+  if (stage === 'saving' || stage === 'done') return 100;
+  return 0;
+}
+
 function updateProgressUI(stage, data) {
   const pData = data || {};
+  syncAiTaskLayout(pData);
   const rawPct = (typeof pData.progress === 'number') ? pData.progress : 0;
   const isDownloadStage = (stage === 'queued' || stage === 'downloading');
-  const isStep5Determinate = (stage === 'fetching_sections' || stage === 'clipping' || stage === 'rendering' || stage === 'saving');
 
   let downloadPct = rawPct;
   if (pData.download_eta && pData.download_eta !== '00:00' && pData.download_eta !== '0' && pData.download_eta !== '00:01') {
@@ -4534,21 +4822,23 @@ function updateProgressUI(stage, data) {
   }
   const progressPct = isDownloadStage
     ? Math.min(100, Math.max(0, highestJobProgress))
-    : (isStep5Determinate ? Math.min(100, Math.max(0, rawPct)) : 0);
+    : resolveAiStepProgressPct(stage, pData);
 
   if (currentActionType === 'type_yt_ai_clip' || currentActionType === 'ai_clip') {
     if (stage === 'queued' || stage === 'downloading') {
-      stageMainTitle.innerText = 'Downloading source video';
-      stageSubTitle.innerText = `Downloading the ${activeTaskQuality}p video stream`;
-      setTaskStatuses(['running', 'pending', 'pending', 'pending', 'pending'], pData, progressPct);
+      const isPartialProbe = activeTaskUsePartial && !(pData && pData.download_speed);
+      stageMainTitle.innerText = isPartialProbe ? 'Reading video info' : 'Downloading source video';
+      stageSubTitle.innerText = (pData && pData.stage_detail)
+        || (isPartialProbe ? 'Reading YouTube metadata & heatmap cues' : `Downloading the ${activeTaskQuality}p video stream`);
+      setTaskStatusMap({ ingest: 'running' }, pData, isPartialProbe ? 0 : progressPct);
     } else if (stage === 'checking_transcript') {
-      stageMainTitle.innerText = 'Checking transcript';
-      stageSubTitle.innerText = 'Checking for auto-captions or official subtitles';
-      setTaskStatuses(['done', 'running', 'pending', 'pending', 'pending'], pData, 0);
+      stageMainTitle.innerText = 'Transcript';
+      stageSubTitle.innerText = (pData && pData.stage_detail) || 'Checking for auto-captions or official subtitles';
+      setTaskStatusMap({ ingest: 'done', transcript: 'running' }, pData, 0);
     } else if (stage === 'transcript_found') {
-      stageMainTitle.innerText = 'Official transcript found';
-      stageSubTitle.innerText = 'Built-in transcript extracted';
-      setTaskStatuses(['done', 'done', 'done', 'pending', 'pending'], pData, 0);
+      stageMainTitle.innerText = 'Transcript ready';
+      stageSubTitle.innerText = (pData && pData.stage_detail) || 'YouTube captions extracted';
+      setTaskStatusMap({ ingest: 'done', transcript: 'done' }, pData, 0);
     } else if (
       stage === 'transcribing' ||
       stage === 'transcribing_groq' ||
@@ -4558,30 +4848,44 @@ function updateProgressUI(stage, data) {
       stage === 'extracting_audio' ||
       stage === 'uploading'
     ) {
-      stageMainTitle.innerText = 'Audio transcription';
-      stageSubTitle.innerText = (pData && pData.stage_detail) || 'Processing audio with speech-to-text';
-      setTaskStatuses(['done', 'done', 'running', 'pending', 'pending'], pData, 0);
+      stageMainTitle.innerText = 'Transcript';
+      stageSubTitle.innerText = (pData && pData.stage_detail) || 'Transcribing audio with speech-to-text';
+      setTaskStatusMap({ ingest: 'done', transcript: 'running' }, pData, 0);
     } else if (stage === 'detecting_highlights' || stage === 'ranking_highlights') {
-      stageMainTitle.innerText = 'Viral Potential & Hook Analysis';
-      stageSubTitle.innerText = 'Finding the strongest moments';
-      setTaskStatuses(['done', 'done', 'done', 'running', 'pending'], pData, 0);
+      const isLocalMode = String(pData.analysis_mode || activeTaskAnalysisMode || '').toLowerCase() === 'local';
+      stageMainTitle.innerText = 'Moment Analysis';
+      stageSubTitle.innerText = (pData && pData.stage_detail)
+        || (isLocalMode ? 'Scoring heatmap, reactions, and hooks locally' : 'Finding the strongest viral moments');
+      setTaskStatusMap({ ingest: 'done', transcript: 'done', virality: 'running' }, pData, 0);
     } else if (stage === 'fetching_sections') {
-      stageMainTitle.innerText = 'Downloading selected clip sections';
+      stageMainTitle.innerText = 'Download Clip Sections';
       stageSubTitle.innerText = (pData && pData.stage_detail) || `Pulling chosen segments at ${activeTaskQuality}p`;
-      setTaskStatuses(['done', 'done', 'done', 'done', 'running'], pData, progressPct);
+      setTaskStatusMap({ ingest: 'done', transcript: 'done', virality: 'done', sections: 'running' }, pData, progressPct);
     } else if (stage === 'clipping' || stage === 'rendering') {
       const ratioText = selectedRatio === '16:9' ? '16:9 Wide' : selectedRatio;
       stageMainTitle.innerText = selectedRatio === '16:9' ? 'Render Clips' : 'Render Vertical Clips';
       stageSubTitle.innerText = (pData && pData.stage_detail) || `Encoding ${ratioText} clips`;
-      setTaskStatuses(['done', 'done', 'done', 'done', 'running'], pData, progressPct);
+      setTaskStatusMap(
+        { ingest: 'done', transcript: 'done', virality: 'done', sections: 'done', render: 'running' },
+        pData,
+        progressPct
+      );
     } else if (stage === 'saving') {
       stageMainTitle.innerText = 'Saving to Workspace';
       stageSubTitle.innerText = 'Adding clips to the selected workspace';
-      setTaskStatuses(['done', 'done', 'done', 'done', 'running'], pData, progressPct);
+      setTaskStatusMap(
+        { ingest: 'done', transcript: 'done', virality: 'done', sections: 'done', render: 'running' },
+        pData,
+        100
+      );
     } else if (stage === 'done') {
       stageMainTitle.innerText = 'Clip generation complete';
       stageSubTitle.innerText = 'Clips are ready to post';
-      setTaskStatuses(['done', 'done', 'done', 'done', 'done'], pData, 100);
+      setTaskStatusMap(
+        { ingest: 'done', transcript: 'done', virality: 'done', sections: 'done', render: 'done' },
+        pData,
+        100
+      );
     }
   } else {
     // Direct Video, Audio, or Trimmer: strictly 2 tasks top-to-bottom
@@ -6301,20 +6605,88 @@ function syncModelMenu() {
   });
 }
 
-function setLlmProvider(value) {
+let preFreeFastDraft = null;
+
+function syncFreeFastModeUI() {
+  const btn = document.getElementById('settingsFreeFastBtn');
+  if (btn) {
+    btn.setAttribute('aria-checked', freeFastModeEnabled ? 'true' : 'false');
+    btn.classList.toggle('is-on', Boolean(freeFastModeEnabled));
+  }
+}
+
+function toggleFreeFastMode() {
+  const llmInput = document.getElementById('selectLlmProvider');
+  const txInput = document.getElementById('selectTranscribeProvider');
+  if (!freeFastModeEnabled) {
+    preFreeFastDraft = {
+      llm_provider: llmInput ? llmInput.value : '',
+      transcribe_provider: txInput ? txInput.value : '',
+      fast_partial_default: Boolean(aiFastMode),
+    };
+    freeFastModeEnabled = true;
+    if (llmInput) llmInput.value = 'local';
+    if (txInput) txInput.value = 'youtube';
+    aiFastMode = true;
+    syncLlmProviderUI();
+    syncTranscribeUI();
+    updateAiOptionsButtonsUI();
+    syncFreeFastModeUI();
+    syncSettingsDirtyState();
+  } else {
+    freeFastModeEnabled = false;
+    if (preFreeFastDraft) {
+      if (llmInput) llmInput.value = preFreeFastDraft.llm_provider;
+      if (txInput) txInput.value = preFreeFastDraft.transcribe_provider;
+      aiFastMode = Boolean(preFreeFastDraft.fast_partial_default);
+      preFreeFastDraft = null;
+      syncLlmProviderUI();
+      syncTranscribeUI();
+      updateAiOptionsButtonsUI();
+    }
+    syncFreeFastModeUI();
+    syncSettingsDirtyState();
+  }
+}
+
+async function setLlmProvider(value) {
+  const nextVal = (value || '').trim().toLowerCase();
+  closeMenu('llmProviderMenu');
+  if (freeFastModeEnabled && nextVal !== 'local') {
+    const proceed = await showConfirmModal(
+      'Turn off Free & Fast Mode?',
+      'Changing Clip analysis provider will turn off Free & Fast Mode. Continue?',
+      'Continue'
+    );
+    if (!proceed) return;
+    freeFastModeEnabled = false;
+    preFreeFastDraft = null;
+    syncFreeFastModeUI();
+  }
   const input = document.getElementById('selectLlmProvider');
   if (input) input.value = value || '';
   syncLlmProviderUI();
-  closeMenu('llmProviderMenu');
   if ((value || '') === 'openai' && typeof loadOpenaiModels === 'function') loadOpenaiModels();
   syncSettingsDirtyState();
 }
 
-function selectTranscribe(value) {
+async function selectTranscribe(value) {
+  const nextVal = (value || '').trim().toLowerCase();
+  closeMenu('transcribeMenu');
+  if (freeFastModeEnabled && nextVal !== 'youtube') {
+    const proceed = await showConfirmModal(
+      'Turn off Free & Fast Mode?',
+      'Changing Transcription provider will turn off Free & Fast Mode. Continue?',
+      'Continue'
+    );
+    if (!proceed) return;
+    freeFastModeEnabled = false;
+    preFreeFastDraft = null;
+    syncFreeFastModeUI();
+  }
   const input = document.getElementById('selectTranscribeProvider');
   if (input) input.value = value || '';
   syncTranscribeUI();
-  closeMenu('transcribeMenu');
   syncSettingsDirtyState();
 }
 
@@ -6428,6 +6800,8 @@ let settingsPromptToastId = null;
 
 function getSettingsSnapshot() {
   return {
+    free_fast_mode: Boolean(freeFastModeEnabled),
+    fast_partial_default: Boolean(aiFastMode),
     storage_dir: (document.getElementById('inputStorage')?.value || '').trim(),
     llm_provider: document.getElementById('selectLlmProvider')?.value || '',
     transcribe_provider: document.getElementById('selectTranscribeProvider')?.value || '',
@@ -6474,7 +6848,12 @@ function guardUnsavedSettingsLeave() {
 }
 
 function revertSettingsToSnapshot() {
+  preFreeFastDraft = null;
   if (savedSettingsSnapshot) {
+    freeFastModeEnabled = Boolean(savedSettingsSnapshot.free_fast_mode);
+    aiFastMode = typeof savedSettingsSnapshot.fast_partial_default === 'boolean'
+      ? savedSettingsSnapshot.fast_partial_default
+      : true;
     const fields = {
       inputStorage: savedSettingsSnapshot.storage_dir,
       selectLlmProvider: savedSettingsSnapshot.llm_provider,
@@ -6487,6 +6866,8 @@ function revertSettingsToSnapshot() {
       const el = document.getElementById(id);
       if (el) el.value = val ?? '';
     }
+    syncFreeFastModeUI();
+    updateAiOptionsButtonsUI();
     if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
     if (typeof syncTranscribeUI === 'function') syncTranscribeUI();
     if (typeof syncClipLanguageUI === 'function') syncClipLanguageUI();
@@ -6582,6 +6963,11 @@ async function loadSettingsData() {
       inputOpenaiBase: data.openai_base_url,
       inputOpenaiModel: data.openai_model
     };
+    freeFastModeEnabled = Boolean(data.free_fast_mode);
+    preFreeFastDraft = null;
+    aiFastMode = freeFastModeEnabled
+      ? true
+      : (typeof data.fast_partial_default === 'boolean' ? data.fast_partial_default : true);
     defaultClipLanguage = data.clip_language || 'id';
     if (!__navLayoutSaving && data.nav_layout && (data.nav_layout === 'side' || data.nav_layout === 'top')) {
       applyNavLayout(data.nav_layout);
@@ -6598,6 +6984,8 @@ async function loadSettingsData() {
       if (el && value !== undefined) el.value = value;
     }
     // The dropdowns render from their hidden input values.
+    syncFreeFastModeUI();
+    updateAiOptionsButtonsUI();
     if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
     if (typeof syncTranscribeUI === 'function') syncTranscribeUI();
     if (typeof syncClipLanguageUI === 'function') syncClipLanguageUI();
@@ -6669,6 +7057,8 @@ async function saveSettings() {
   const isPathChanged = Boolean(currentStorageDir && storageInput.value.trim().toLowerCase() !== currentStorageDir.toLowerCase());
   const nextClipLang = document.getElementById('selectClipLanguage')?.value || 'id';
   const payload = {
+    free_fast_mode: Boolean(freeFastModeEnabled),
+    fast_partial_default: Boolean(freeFastModeEnabled || aiFastMode),
     storage_dir: storageInput.value.trim(),
     migrate_files: isPathChanged,
     llm_provider: document.getElementById('selectLlmProvider')?.value,
@@ -6750,6 +7140,7 @@ async function saveSettings() {
 
     currentStorageDir = storageInput.value.trim();
     defaultClipLanguage = nextClipLang;
+    preFreeFastDraft = null;
     savedSettingsSnapshot = getSettingsSnapshot();
     dismissSettingsPromptToast();
 
@@ -11924,7 +12315,10 @@ async function checkAndResumeSavedJob(savedJobId, savedMeta) {
         if (progressStateCard) progressStateCard.classList.remove('hidden');
         setCancelButtonVisible(true, 'Cancel');
         currentJobWorkspaceName = st.jobWorkspaceName;
-        initTaskRows(savedAction, savedQuality);
+        initTaskRows(savedAction, savedQuality, {
+          usePartial: typeof data.use_partial_flow === 'boolean' ? data.use_partial_flow : aiFastMode,
+          analysisMode: data.analysis_mode || getEffectiveAnalysisMode()
+        });
         updateProgressUI(data.stage || 'queued', data);
       }
       syncTabActivityDots();
@@ -11969,6 +12363,24 @@ document.addEventListener('DOMContentLoaded', () => {
   fetch('/api/settings')
     .then((res) => (res.ok ? res.json() : null))
     .then((data) => {
+      if (data) {
+        freeFastModeEnabled = Boolean(data.free_fast_mode);
+        aiFastMode = freeFastModeEnabled
+          ? true
+          : (typeof data.fast_partial_default === 'boolean' ? data.fast_partial_default : true);
+        if (data.llm_provider !== undefined) {
+          const llmEl = document.getElementById('selectLlmProvider');
+          if (llmEl) llmEl.value = data.llm_provider || '';
+          if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
+        }
+        if (data.transcribe_provider !== undefined) {
+          const txEl = document.getElementById('selectTranscribeProvider');
+          if (txEl) txEl.value = data.transcribe_provider || '';
+          if (typeof syncTranscribeUI === 'function') syncTranscribeUI();
+        }
+        if (typeof syncFreeFastModeUI === 'function') syncFreeFastModeUI();
+        updateAiOptionsButtonsUI();
+      }
       if (data && data.clip_language) {
         defaultClipLanguage = data.clip_language;
         const hidden = document.getElementById('selectClipLanguage');

@@ -186,6 +186,19 @@ def transcribe_provider_label() -> str:
     return TRANSCRIBE_PROVIDER_LABELS.get(provider, provider)
 
 
+def free_fast_mode() -> bool:
+    """Return True when Free & Fast Mode (Local + YouTube captions + Fast Partial) is enabled."""
+    return os.getenv("FREE_FAST_MODE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def default_fast_partial() -> bool:
+    """Return persistent default for Fast Partial (always True while Free & Fast Mode is active)."""
+    if free_fast_mode():
+        return True
+    raw = os.getenv("FAST_PARTIAL_DEFAULT", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 # These read the environment on each call so a Settings save applies to the next job.
 # `or` also covers the blank values .env files carry: the SDK would use "" as a literal base URL.
 def llm_provider() -> str:

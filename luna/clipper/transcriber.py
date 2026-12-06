@@ -1260,6 +1260,12 @@ def transcribe_local(
         return native_transcript
 
     if provider == "youtube":
+        from .config import free_fast_mode as _is_free_fast
+        if _is_free_fast():
+            raise RuntimeError(
+                "No YouTube captions found for this video. Turn off Free & Fast Mode or switch "
+                "Transcription provider in Settings to transcribe audio."
+            )
         raise RuntimeError(
             "No YouTube captions found for this video. Switch Transcription provider in Settings "
             "to Auto (YouTube Captions First), Local Whisper, or a cloud speech-to-text provider."

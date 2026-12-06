@@ -64,8 +64,10 @@ from .clipper.config import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_BASE_URL,
     clip_language,
+    default_fast_partial,
     elevenlabs_base_url,
     elevenlabs_stt_model,
+    free_fast_mode,
     llm_provider,
     nav_layout,
     normalize_clip_language,
@@ -784,19 +786,24 @@ def create_progress_hook(job_id: str, finished_pct: Optional[float] = None):
                 frags_str = f"{d.get('fragment_index')}/{d.get('fragment_count')} frag"
 
             jobs[job_id]["progress"] = pct
+            jobs[job_id]["step_progress"] = pct
+            jobs[job_id]["updated_at"] = time.time()
             jobs[job_id]["download_speed"] = speed_str
             jobs[job_id]["download_eta"] = eta_str
             jobs[job_id]["download_frags"] = frags_str
             jobs[job_id]["downloaded_bytes"] = downloaded
             jobs[job_id]["total_bytes"] = total or 0
         elif status == "finished":
+            jobs[job_id]["updated_at"] = time.time()
             jobs[job_id]["download_speed"] = ""
             jobs[job_id]["download_eta"] = ""
             jobs[job_id]["download_frags"] = ""
             if is_video_only:
                 # Audio stream runs next for video+audio formats; avoid marking 100% early.
                 jobs[job_id]["progress"] = max(float(jobs[job_id].get("progress") or 0.0), 88.0)
+                jobs[job_id]["step_progress"] = max(float(jobs[job_id].get("step_progress") or 0.0), 88.0)
                 return
+            jobs[job_id]["step_progress"] = 100.0
             if finished_pct is not None:
                 # A job that still has to re-encode is not done when bytes stop.
                 jobs[job_id]["progress"] = finished_pct
@@ -2319,72 +2326,111 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
         if action in ("type_yt_ai_clip", "ai_clip"):
             jobs[job_id]["stage"] = "downloading"
-            jobs[job_id]["logs"].append("Downloading source video...")
+            jobs[job_id]["step_progress"] = 0.0
+            jobs[job_id]["logs"].append(
+                "Reading video metadata..." if req.fast_mode else "Downloading source video..."
+            )
+            jobs[job_id]["stage_detail"] = (
+                "Reading video metadata & heatmap..." if req.fast_mode else "Downloading source video..."
+            )
 
             def on_status(stage: str):
                 if _cancelled():
                     raise RuntimeError("CANCELLED_BY_USER")
+                if stage == "workflow_partial":
+                    jobs[job_id]["use_partial_flow"] = True
+                    return
+                if stage == "workflow_full":
+                    jobs[job_id]["use_partial_flow"] = False
+                    return
                 jobs[job_id]["stage"] = stage
+                jobs[job_id]["updated_at"] = time.time()
                 jobs[job_id]["logs"].append(f"Stage: {stage}")
                 if stage in ("downloading", "queued"):
                     _set_progress(20.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["stage_detail"] = (
+                        "Reading video metadata & heatmap..."
+                        if jobs[job_id].get("use_partial_flow")
+                        else "Downloading source video..."
+                    )
                 elif stage == "checking_transcript":
                     _set_progress(30.0)
+                    jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Checking YouTube captions..."
                 elif stage == "transcript_found":
                     _set_progress(50.0)
+                    jobs[job_id]["step_progress"] = 100.0
+                    jobs[job_id]["transcript_source"] = "YouTube Captions"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
-                    jobs[job_id]["stage_detail"] = "YouTube transcript found"
+                    jobs[job_id]["stage_detail"] = "YouTube captions extracted"
                 elif stage == "transcribing_groq":
                     _set_progress(40.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["transcript_source"] = transcribe_provider_label()
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = f"Transcribing audio with {transcribe_provider_label()}..."
                 elif stage == "transcribing_gemini":
                     _set_progress(40.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["transcript_source"] = "Gemini AI"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Transcribing audio with Gemini AI..."
                 elif stage == "transcribing_elevenlabs":
                     _set_progress(40.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["transcript_source"] = "ElevenLabs Scribe"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Transcribing audio with ElevenLabs Scribe..."
                 elif stage == "transcribing_local":
                     _set_progress(40.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["transcript_source"] = "Local Whisper"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Transcribing audio with local Faster-Whisper..."
                 elif stage in ("transcribing", "extracting_audio", "uploading"):
                     _set_progress(35.0)
+                    jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Extracting and transcribing audio..."
                 elif stage in ("ranking_highlights", "detecting_highlights"):
                     _set_progress(65.0)
+                    jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
-                    jobs[job_id]["stage_detail"] = "Analyzing viral potential and clip moments..."
+                    if jobs[job_id].get("analysis_mode") == "local":
+                        jobs[job_id]["stage_detail"] = "Scoring heatmap, reactions, and hooks locally..."
+                    else:
+                        jobs[job_id]["stage_detail"] = "Analyzing viral hooks, emotion, and payoff..."
                 elif stage == "fetching_sections":
+                    jobs[job_id]["use_partial_flow"] = True
                     _set_progress(66.0)
+                    jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
-                    jobs[job_id]["stage_detail"] = "Preparing partial section downloads..."
+                    jobs[job_id]["stage_detail"] = "Preparing clip section downloads..."
                 elif stage.startswith("fetching_sections_"):
+                    jobs[job_id]["use_partial_flow"] = True
                     parts = stage.split("_")
                     if len(parts) >= 4 and parts[2].isdigit() and parts[3].isdigit():
                         done_s = int(parts[2])
                         tot_s = int(parts[3])
                         pct = 66.0 + (done_s / max(tot_s, 1)) * 6.0
                         _set_progress(round(pct, 1))
+                        jobs[job_id]["step_progress"] = round((done_s / max(tot_s, 1)) * 100.0, 1)
                         active_s = min(done_s + 1, max(tot_s, 1))
                         jobs[job_id]["stage_detail"] = (
                             f"Downloaded {done_s}/{tot_s} clip sections"
                             if done_s >= tot_s and tot_s > 0
-                            else f"Downloading clip section {active_s}/{tot_s} ({done_s}/{tot_s} ready)..."
+                            else f"Downloading section {active_s}/{tot_s} ({done_s}/{tot_s} ready)..."
                         )
                     jobs[job_id]["stage"] = "fetching_sections"
                     jobs[job_id]["download_speed"] = ""
@@ -2396,25 +2442,33 @@ def _worker_process(job_id: str, req: ProcessRequest):
                         tot_c = int(parts[2])
                         pct = 72.0 + (done_c / max(tot_c, 1)) * 23.0
                         _set_progress(round(pct, 1))
-                        jobs[job_id]["stage_detail"] = f"Rendering clip {done_c}/{tot_c}"
+                        jobs[job_id]["step_progress"] = round((done_c / max(tot_c, 1)) * 100.0, 1)
+                        jobs[job_id]["stage_detail"] = (
+                            f"Rendered {done_c}/{tot_c} clips"
+                            if done_c >= tot_c and tot_c > 0
+                            else f"Rendered {done_c}/{tot_c} clips (rendering next...)"
+                        )
                     jobs[job_id]["stage"] = "rendering"
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                 elif stage in ("clipping", "rendering"):
                     _set_progress(72.0)
+                    jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     ratio_label = req.aspect_ratio or "9:16"
                     jobs[job_id]["stage_detail"] = (
-                        "Rendering 16:9 clips..."
+                        f"Rendering 16:9 clips (0/{req.num_clips} done)..."
                         if ratio_label in ("16:9", "original")
-                        else f"Rendering {ratio_label} clips (vertical crop)..."
+                        else f"Rendering {ratio_label} clips (0/{req.num_clips} done)..."
                     )
                 elif stage == "saving":
                     _set_progress(96.0)
+                    jobs[job_id]["step_progress"] = 100.0
                     jobs[job_id]["stage_detail"] = "Saving to Workspace..."
                 elif stage == "done":
                     _set_progress(100.0)
+                    jobs[job_id]["step_progress"] = 100.0
                     jobs[job_id]["stage_detail"] = "Complete"
 
             result = generate_shorts(
@@ -2493,6 +2547,9 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["logs"].append(count_note)
             jobs[job_id]["stage"] = "saving"
             jobs[job_id]["progress"] = 96.0
+            jobs[job_id]["step_progress"] = 100.0
+            jobs[job_id]["stage_detail"] = "Saving to Workspace..."
+            jobs[job_id]["updated_at"] = time.time()
 
             # Register AI clips to Media Vault as Project & individual files
             try:
@@ -3008,6 +3065,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
 def _missing_ai_clip_api_keys() -> Optional[str]:
     """Return a clear message if required AI Short Clips API keys are missing before starting download."""
+    if free_fast_mode():
+        return None
     missing: List[str] = []
     active_llm = llm_provider()
     if active_llm == "local":
@@ -3050,6 +3109,8 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail=problem)
     req = _enforce_youtube_short_policy(req)
     _enforce_ai_clip_platform_policy(req)
+    if req.action in ("type_yt_ai_clip", "ai_clip") and free_fast_mode():
+        req = req.model_copy(update={"zero_api": True, "fast_mode": True})
     if req.action in ("type_yt_ai_clip", "ai_clip") and not req.zero_api:
         missing_key_msg = _missing_ai_clip_api_keys()
         if missing_key_msg:
@@ -3122,16 +3183,23 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
 
     _prune_old_jobs(50)
     job_id = str(uuid.uuid4())[:8]
+    effective_analysis_mode = "local" if (req.zero_api or llm_provider() == "local") else llm_provider()
     jobs[job_id] = {
         "id": job_id,
         "url": req.url.strip(),
         "action": req.action,
         "quality": req.quality,
         "workspace_name": req.workspace_name or "Workspace 01",
+        "fast_mode": bool(req.fast_mode),
+        "use_partial_flow": bool(req.fast_mode),
+        "analysis_mode": effective_analysis_mode,
+        "transcript_source": "",
         "status": "queued",
         "stage": "queued",
         "stage_detail": "",
         "progress": 0.0,
+        "step_progress": 0.0,
+        "updated_at": time.time(),
         "download_speed": "",
         "download_eta": "",
         "download_frags": "",
@@ -3170,6 +3238,8 @@ async def api_retry(job_id: str, background_tasks: BackgroundTasks):
         raise HTTPException(status_code=400, detail=problem)
     req = _enforce_youtube_short_policy(req)
     _enforce_ai_clip_platform_policy(req)
+    if req.action in ("type_yt_ai_clip", "ai_clip") and free_fast_mode():
+        req = req.model_copy(update={"zero_api": True, "fast_mode": True})
     if req.action in ("type_yt_ai_clip", "ai_clip") and not req.zero_api:
         missing_key_msg = _missing_ai_clip_api_keys()
         if missing_key_msg:
@@ -3229,7 +3299,8 @@ async def api_status(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     # The worker thread mutates this dict continuously; copy before serializing.
-    return {**copy.deepcopy(job), "retryable": _retryable(job_id)}
+    idle_sec = round(max(0.0, time.time() - float(job.get("updated_at") or time.time())), 1)
+    return {**copy.deepcopy(job), "idle_sec": idle_sec, "retryable": _retryable(job_id)}
 
 
 def _resolve_job_result_file(job_id: str, filename: str) -> Optional[str]:
@@ -3625,6 +3696,8 @@ def _mask_key(value: str) -> str:
 
 # Settings routes
 class SettingsUpdateRequest(BaseModel):
+    free_fast_mode: Optional[bool] = None
+    fast_partial_default: Optional[bool] = None
     llm_provider: Optional[str] = None
     transcribe_provider: Optional[str] = None
     clip_language: Optional[str] = None
@@ -3694,6 +3767,8 @@ async def api_get_settings():
     elevenlabs_key = os.getenv("ELEVENLABS_API_KEY", "")
 
     return {
+        "free_fast_mode": free_fast_mode(),
+        "fast_partial_default": default_fast_partial(),
         "llm_provider": os.getenv("LLM_PROVIDER", "").strip().lower(),
         "transcribe_provider": transcribe_provider(),
         "clip_language": clip_language(),
@@ -3741,6 +3816,21 @@ async def api_save_settings(req: SettingsUpdateRequest):
         if value not in ("auto", "youtube", "groq", "gemini", "elevenlabs", "whisper"):
             raise HTTPException(status_code=400, detail="Unknown transcription provider")
         updates["LOCAL_TRANSCRIBE_PROVIDER"] = value
+    if req.fast_partial_default is not None:
+        updates["FAST_PARTIAL_DEFAULT"] = "1" if req.fast_partial_default else "0"
+    if req.free_fast_mode is True:
+        updates["FREE_FAST_MODE"] = "1"
+        updates["LLM_PROVIDER"] = "local"
+        updates["LOCAL_TRANSCRIBE_PROVIDER"] = "youtube"
+        updates["FAST_PARTIAL_DEFAULT"] = "1"
+    elif req.free_fast_mode is False:
+        updates["FREE_FAST_MODE"] = "0"
+    elif free_fast_mode():
+        next_llm = updates.get("LLM_PROVIDER", os.getenv("LLM_PROVIDER", "").strip().lower())
+        next_tx = updates.get("LOCAL_TRANSCRIBE_PROVIDER", transcribe_provider())
+        next_fp = updates.get("FAST_PARTIAL_DEFAULT", "1" if default_fast_partial() else "0")
+        if next_llm != "local" or next_tx != "youtube" or next_fp != "1":
+            updates["FREE_FAST_MODE"] = "0"
     if req.clip_language is not None:
         normalized_lang = normalize_clip_language(req.clip_language)
         if not normalized_lang:

@@ -364,5 +364,141 @@ class TestV310ClipperQuality(unittest.TestCase):
         self.assertLess(elapsed, 1.0, f"100m local scoring took {elapsed:.3f}s")
 
 
+class TestV310WorkflowAndFreeFastMode(unittest.TestCase):
+    def test_free_fast_mode_settings_persistence_and_auto_disable(self):
+        import asyncio
+        from unittest import mock
+
+        from luna import app as luna_app
+
+        env_backup = {
+            k: os.environ.get(k)
+            for k in (
+                "FREE_FAST_MODE",
+                "LLM_PROVIDER",
+                "LOCAL_TRANSCRIBE_PROVIDER",
+                "FAST_PARTIAL_DEFAULT",
+                "GEMINI_API_KEY",
+                "OPENAI_API_KEY",
+            )
+        }
+        try:
+            for k in env_backup:
+                os.environ.pop(k, None)
+            os.environ["GEMINI_API_KEY"] = "test-keep-key-1234"
+
+            written = {}
+
+            def fake_update_env(updates):
+                written.update(updates)
+                for key, val in updates.items():
+                    os.environ[key] = str(val)
+
+            with mock.patch.object(luna_app, "_update_env_file", side_effect=fake_update_env):
+                asyncio.run(
+                    luna_app.api_save_settings(luna_app.SettingsUpdateRequest(free_fast_mode=True))
+                )
+                self.assertEqual(written.get("FREE_FAST_MODE"), "1")
+                self.assertEqual(written.get("LLM_PROVIDER"), "local")
+                self.assertEqual(written.get("LOCAL_TRANSCRIBE_PROVIDER"), "youtube")
+                self.assertEqual(written.get("FAST_PARTIAL_DEFAULT"), "1")
+                # Stored API keys must remain untouched
+                self.assertEqual(os.environ.get("GEMINI_API_KEY"), "test-keep-key-1234")
+
+                got = asyncio.run(luna_app.api_get_settings())
+                self.assertTrue(got["free_fast_mode"])
+                self.assertTrue(got["fast_partial_default"])
+                self.assertEqual(got["llm_provider"], "local")
+                self.assertEqual(got["transcribe_provider"], "youtube")
+
+                # Even without any API keys, Free & Fast Mode requires zero API keys
+                os.environ.pop("GEMINI_API_KEY", None)
+                self.assertIsNone(luna_app._missing_ai_clip_api_keys())
+
+                # Changing any of the 3 required components turns Free & Fast Mode off
+                asyncio.run(
+                    luna_app.api_save_settings(luna_app.SettingsUpdateRequest(llm_provider="gemini"))
+                )
+                self.assertEqual(os.environ.get("FREE_FAST_MODE"), "0")
+
+                # Re-enable, then flip Fast Partial off -> also disables Free & Fast Mode
+                asyncio.run(
+                    luna_app.api_save_settings(luna_app.SettingsUpdateRequest(free_fast_mode=True))
+                )
+                self.assertEqual(os.environ.get("FREE_FAST_MODE"), "1")
+                asyncio.run(
+                    luna_app.api_save_settings(luna_app.SettingsUpdateRequest(fast_partial_default=False))
+                )
+                self.assertEqual(os.environ.get("FREE_FAST_MODE"), "0")
+                self.assertEqual(os.environ.get("FAST_PARTIAL_DEFAULT"), "0")
+        finally:
+            for k, v in env_backup.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_workflow_ui_option_a_and_free_fast_markup_contracts(self):
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        with open(os.path.join(root, "luna", "templates", "index.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        with open(os.path.join(root, "luna", "assets", "ui", "app.js"), encoding="utf-8") as fh:
+            js = fh.read()
+
+        # Free & Fast Mode switch sits above Clip analysis provider
+        idx_ff = html.index('id="settingsFreeFastBtn"')
+        idx_llm = html.index('id="llmProviderTrigger"')
+        self.assertLess(idx_ff, idx_llm)
+
+        # Workflow Option A steps, 0-100% step progress, & stall guards exist in app.js
+        for token in (
+            "buildAiClipTaskSteps",
+            "Download Clip Sections",
+            "Moment Analysis",
+            "resolveAiStepProgressPct",
+            "syncAiTaskLayout",
+            "toggleFreeFastMode",
+            "Turn off Free & Fast Mode?",
+            "consecutivePollErrors",
+            "AbortController",
+            "Connection lost",
+            "_stallHint",
+        ):
+            self.assertIn(token, js)
+
+        # Choose Workspace close button must be frameless X (no border-white or bg-white box)
+        ws_close_slice = html[html.index('onclick="closeWorkspaceModal()"'):html.index('onclick="closeWorkspaceModal()"') + 220]
+        self.assertNotIn("border-white", ws_close_slice)
+        self.assertNotIn("bg-white", ws_close_slice)
+
+        # Partial flow audio download stays inside Transcript step via extracting_audio
+        with open(os.path.join(root, "luna", "clipper", "pipeline.py"), encoding="utf-8") as fh:
+            pipe_src = fh.read()
+        need_audio_slice = pipe_src[pipe_src.index("if need_audio:"):pipe_src.index("audio_path = download_audio_only")]
+        self.assertIn("extracting_audio", need_audio_slice)
+        self.assertNotIn('"downloading"', need_audio_slice)
+
+    def test_status_endpoint_reports_idle_sec_and_step_progress(self):
+        import asyncio
+        import time
+
+        from luna import app as luna_app
+
+        luna_app.jobs["_test_status_job"] = {
+            "id": "_test_status_job",
+            "status": "processing",
+            "stage": "rendering",
+            "progress": 83.5,
+            "step_progress": 50.0,
+            "updated_at": time.time() - 5.0,
+        }
+        try:
+            payload = asyncio.run(luna_app.api_status("_test_status_job"))
+            self.assertEqual(payload["step_progress"], 50.0)
+            self.assertGreaterEqual(payload["idle_sec"], 4.0)
+        finally:
+            luna_app.jobs.pop("_test_status_job", None)
+
+
 if __name__ == "__main__":
     unittest.main()

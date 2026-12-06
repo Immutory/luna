@@ -187,6 +187,8 @@ def generate_shorts(
         validate_clip_count_for_duration(num_clips, pre_dur)
 
     use_partial_flow = bool(fast_mode and is_remote_yt and dur_meta >= FAST_PARTIAL_MIN_DURATION_S)
+    if on_status:
+        on_status("workflow_partial" if use_partial_flow else "workflow_full")
 
     if use_partial_flow:
         if cancel_event is not None and cancel_event.is_set():
@@ -197,12 +199,24 @@ def generate_shorts(
             youtube_url, out_dir=out_dir, language=language, on_status=None
         )
         has_native_subs = bool(transcript and transcript.get("segments"))
+        if not has_native_subs:
+            from .config import free_fast_mode as _is_free_fast, transcribe_provider as _tx_provider
+            if _tx_provider() == "youtube":
+                if _is_free_fast():
+                    raise RuntimeError(
+                        "No YouTube captions found for this video. Turn off Free & Fast Mode or switch "
+                        "Transcription provider in Settings to transcribe audio."
+                    )
+                raise RuntimeError(
+                    "No YouTube captions found for this video. Switch Transcription provider in Settings "
+                    "to Auto (YouTube Captions First), Local Whisper, or a cloud speech-to-text provider."
+                )
         has_heatmap = bool(meta_info.get("heatmap"))
         effective_zero_api = bool(zero_api) or (zero_api is None and llm_provider() == "local")
         need_audio = (not has_native_subs) or (effective_zero_api and not has_heatmap and dur_meta <= 1800.0)
         if need_audio:
             if on_status:
-                on_status("downloading")
+                on_status("extracting_audio")
             try:
                 audio_path = download_audio_only(youtube_url, out_dir=out_dir, progress_hook=progress_hook)
             except ActiveLivestreamError:
@@ -220,6 +234,9 @@ def generate_shorts(
         if not transcript or not transcript.get("segments"):
             # Fall back to standard full download if partial caption/audio path cannot produce a transcript
             use_partial_flow = False
+            if on_status:
+                on_status("workflow_full")
+                on_status("downloading")
 
     source_download_fmt = _resolve_source_download_fmt(download_format, aspect_ratio)
 
@@ -356,6 +373,7 @@ def generate_shorts(
 
         if not source_path:
             if on_status:
+                on_status("workflow_full")
                 on_status("downloading")
             source_path = download_youtube_local(
                 youtube_url, fmt=source_download_fmt, out_dir=out_dir, progress_hook=progress_hook

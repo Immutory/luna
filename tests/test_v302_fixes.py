@@ -114,6 +114,7 @@ class TestLivestreamGuardFixes(unittest.TestCase):
 
     def test_pipeline_does_not_swallow_active_livestream_error(self):
         with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(pipeline, "_load_download_info_sidecar", return_value=None), \
                 patch.object(pipeline, "probe_youtube_metadata", side_effect=downloader.ActiveLivestreamError("live now")), \
                 patch.object(pipeline, "download_youtube_local") as mock_dl:
             with self.assertRaises(downloader.ActiveLivestreamError):
