@@ -1,2 +1,5 @@
 # Only for LOCAL_TRANSCRIBE_PROVIDER=whisper
 faster-whisper>=1.2.1
+# faster-whisper 1.2.1 still calls av.open(metadata_errors=...), which PyAV 19 removed
+# (SYSTRAN/faster-whisper#1738). Drop this cap once a faster-whisper release supports PyAV 19.
+av>=11,<19
