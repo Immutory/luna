@@ -1,12 +1,13 @@
 import os
 import socket
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from luna.app import _resolve_safe_redirect, app, detect_platform, external_url_problem
+from luna.app import _resolve_safe_redirect, _write_text_compat, app, detect_platform, external_url_problem
 
 
 def _resolves_to(address):
@@ -105,6 +106,39 @@ class TestRedirectSsrfAndFrontendHygiene(unittest.TestCase):
         ver_str = cffi_line.split("==")[-1].split(">=")[-1]
         parts = tuple(int(p) for p in ver_str.split(".")[:3])
         self.assertGreaterEqual(parts, (0, 15, 0))
+
+    def test_secret_writes_restrict_permissions_on_posix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, ".env")
+            events = []
+            orig_replace = os.replace
+
+            def record_chmod(path, mode):
+                events.append(("chmod", path, mode))
+
+            def record_replace(src, dst):
+                events.append(("replace", src, dst))
+                return orig_replace(src, dst)
+
+            with patch("luna.app.os.name", "posix"), \
+                    patch("luna.app.os.chmod", side_effect=record_chmod), \
+                    patch("luna.app.os.replace", side_effect=record_replace):
+                _write_text_compat(target, "OPENAI_API_KEY=sk-test\n")
+
+            self.assertEqual(
+                events,
+                [
+                    ("chmod", f"{target}.tmp", 0o600),
+                    ("replace", f"{target}.tmp", target),
+                ],
+            )
+            self.assertEqual(Path(target).read_text(encoding="utf-8"), "OPENAI_API_KEY=sk-test\n")
+
+            with patch("luna.app.os.name", "posix"), \
+                    patch("luna.app.os.chmod", side_effect=PermissionError("read-only")):
+                _write_text_compat(target, "OPENAI_API_KEY=sk-updated\n")
+
+            self.assertEqual(Path(target).read_text(encoding="utf-8"), "OPENAI_API_KEY=sk-updated\n")
 
 
 if __name__ == "__main__":

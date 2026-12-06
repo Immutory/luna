@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest an improvement or new capability for Luna
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is missing, slow, or frustrating right now?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you would like it to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or extra context
+      description: Any workarounds you currently use, screenshots, or related issues.
+    validations:
+      required: false

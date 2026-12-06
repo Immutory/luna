@@ -1,0 +1,85 @@
+name: Bug report
+description: Report a crash, broken download, UI issue, or unexpected behavior in Luna
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Never paste API keys, `.env` contents, or `cookies.txt` into an issue or screenshot.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Luna and go to ...
+        2. Paste URL / select ...
+        3. Click ...
+        4. See error ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Downloader (YouTube / TikTok / Instagram)
+        - AI Clipper (Transcription / Highlight Ranking / Rendering)
+        - Full Video Studio
+        - Workspace / Media Vault
+        - Settings / Providers / Cookies
+        - Installer / Updater / Docker
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Luna version
+      description: Check Settings > Updates or `luna/__version__.py`.
+      placeholder: "e.g. v3.1.0 or commit SHA"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Docker
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install method
+      options:
+        - Quick installer (install.ps1 / install.sh)
+        - Git clone
+        - Docker Compose
+        - Manual pip install
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or terminal logs
+      description: Paste relevant console output or browser errors (redact any personal paths or keys).
+      render: text
+    validations:
+      required: false

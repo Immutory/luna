@@ -891,13 +891,11 @@ def download_instagram_reels(url: str, output_dir: str, progress_hook: Optional[
 
 
 def download_tiktok_video(url: str, output_dir: str, progress_hook: Optional[Callable] = None) -> str:
-    import urllib.request
     if "vt.tiktok.com" in url or "vm.tiktok.com" in url:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                url = resp.url
-        except: pass
+            url = _resolve_safe_redirect(url, {"User-Agent": "Mozilla/5.0"})
+        except Exception:
+            pass
 
     # Try yt-dlp impersonation
     for target in ["Chrome-136", "Firefox-135", "Edge-101"]:
@@ -3961,6 +3959,11 @@ def _try_atomic_write(path: str, text: str) -> bool:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
         os.replace(tmp_path, path)
         return True
     except OSError:
@@ -3989,6 +3992,11 @@ def _write_text_compat(path: str, text: str) -> None:
 
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
 
 
 @app.post("/api/settings/openai-models")

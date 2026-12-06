@@ -11,7 +11,7 @@
 
 ---
 
-[Install](#install) · [Update](#update) · [Features](#features) · [Roadmap](ROADMAP.md) · [MCP](MCP.md) · [Docker](#docker) · [FAQ](#faq)
+[Install](#install) · [Update](#update) · [Features](#features) · [Roadmap](ROADMAP.md) · [MCP](MCP.md) · [Docker](#docker) · [Security](SECURITY.md) · [FAQ](#faq)
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](.python-version)
 [![FastAPI](https://img.shields.io/badge/FastAPI-local-009688?style=flat-square&logo=fastapi&logoColor=white)](requirements.txt)
@@ -68,6 +68,8 @@ Review source video metadata, AI pipeline steps, and virality-ranked clip cards 
 ## Install
 
 Git is not needed for the quick installers. Both put Luna in `%USERPROFILE%\Luna` on Windows (`~/Luna` on macOS and Linux), set up [uv](https://docs.astral.sh/uv/), Python 3.12, dependencies, FFmpeg if missing, and a default `.env`, then open Luna at [http://localhost:8000](http://localhost:8000). Nothing is installed system-wide except `uv`.
+
+Prefer to inspect before running or isolate Luna from your host files? Read `install.ps1` / `install.sh` first, clone a tagged release, or use [Docker](#docker).
 
 ### Windows PowerShell (recommended)
 
@@ -193,7 +195,9 @@ python -m unittest discover -v
 
 ## Production & security
 
-Luna has no built-in authentication, and its API can read settings, update API keys, and move files. Keep it on `127.0.0.1`, or put an authenticating reverse proxy in front of it and add the proxy hostname to `LUNA_ALLOWED_HOSTS` in `.env`. Run a single process, because job state is held in memory.
+Luna collects zero telemetry and binds to `127.0.0.1` by default, with `Host` header allowlisting (anti DNS rebinding), cross-origin CSRF rejection, SSRF URL filtering, masked API keys, and Zip Slip checks on updates (covered by `tests/test_security.py`). API keys and `cookies.txt` are optional and stay local on your machine.
+
+Because Luna has no built-in authentication and its API can change settings and manage Workspace files, keep it on `127.0.0.1`. If you host it remotely, put an authenticating reverse proxy in front of it and add the proxy hostname to `LUNA_ALLOWED_HOSTS` in `.env`. Run a single process, because job state is held in memory. See [SECURITY.md](SECURITY.md) for the full threat model, outbound connections list, and vulnerability reporting.
 
 Without Docker, launch with `.\start.bat`, `./start.sh`, or `npm start`. With Docker, pushing a `v*` tag publishes `ghcr.io/miqdadbadjuber/luna` (amd64 only); run it with `LUNA_IMAGE=ghcr.io/miqdadbadjuber/luna:<tag> docker compose up -d --no-build` after creating the host mounts above.
 
