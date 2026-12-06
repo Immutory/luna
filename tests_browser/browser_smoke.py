@@ -60,6 +60,7 @@ class BrowserSmokeTest(unittest.TestCase):
 
     def setUp(self):
         self.page = self.browser.new_page()
+        self.page.add_init_script("localStorage.setItem('luna_whats_new_v310', '1');")
         # The page head loads Tailwind and lucide from CDNs, which are sometimes slow.
         self.page.set_default_navigation_timeout(90000)
         self.errors = []
@@ -412,6 +413,27 @@ class BrowserSmokeTest(unittest.TestCase):
         expect(self.page.locator("#mainBtnText")).to_have_text("Generate", timeout=5000)
         expect(self.page.locator("#currentQualityLabel")).to_have_text("1080p FHD", timeout=5000)
         self.assertEqual(self.errors, [])
+
+    def test_qa9_whats_new_modal_shows_once_and_opens_settings(self):
+        page = self.browser.new_page()
+        page.set_default_navigation_timeout(90000)
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        self.addCleanup(page.close)
+        page.goto(self.origin + "/", wait_until="domcontentloaded")
+        page.wait_for_function("typeof openWhatsNewModal === 'function'")
+        expect(page.locator("#whatsNewModal")).to_be_visible(timeout=5000)
+        expect(page.locator("#whatsNewModalHeading")).to_have_text("New Feature: Free & Fast Mode")
+        page.click("#whatsNewOpenSettingsBtn")
+        expect(page.locator("#whatsNewModal")).to_be_hidden(timeout=5000)
+        expect(page.locator("#section-settings")).to_be_visible(timeout=5000)
+        expect(page.locator("#settingsFreeFastBtn")).to_be_visible(timeout=5000)
+        # Reload must never show the one-time announcement again
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("typeof openWhatsNewModal === 'function'")
+        page.wait_for_timeout(900)
+        expect(page.locator("#whatsNewModal")).to_be_hidden()
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

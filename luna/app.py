@@ -3284,6 +3284,7 @@ async def api_retry(job_id: str, background_tasks: BackgroundTasks):
     jobs[job_id].update(
         quality=req.quality,
         status="queued", stage="queued", stage_detail="", progress=0.0,
+        step_progress=0.0, updated_at=time.time(),
         cancelled=False, results=[], error=None, error_detail=None,
     )
     jobs[job_id]["logs"].append("Retrying...")
