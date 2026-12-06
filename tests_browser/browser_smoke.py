@@ -60,7 +60,7 @@ class BrowserSmokeTest(unittest.TestCase):
 
     def setUp(self):
         self.page = self.browser.new_page()
-        self.page.add_init_script("localStorage.setItem('luna_whats_new_v310', '1');")
+        self.page.add_init_script("try { if (location.protocol.startsWith('http')) localStorage.setItem('luna_whats_new_v310', '1'); } catch (_) {}")
         # The page head loads Tailwind and lucide from CDNs, which are sometimes slow.
         self.page.set_default_navigation_timeout(90000)
         self.errors = []
